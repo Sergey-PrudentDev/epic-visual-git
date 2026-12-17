@@ -106,6 +106,11 @@ await build({
   format: "esm",
   platform: "node",
   outfile: bundleOut,
+  // Solid's JSX is normally compile-time-consumed by babel-preset-solid; here we
+  // link whatever runtime shape esbuild emits against a null-returning stub
+  // (the render callbacks never execute in a headless test)
+  tsconfigRaw: "",
+  alias: { "solid-js/jsx-runtime": path.join(repoRoot, "test", "jsx-runtime-stub.mjs") },
   jsx: "transform",
   jsxFactory: "solidJsxStub",
   jsxFragment: "solidJsxStub",
