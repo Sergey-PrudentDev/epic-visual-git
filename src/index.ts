@@ -1,8 +1,6 @@
 import { Plugin } from "@opencode/plugin"
 import { GitControl } from "./rpc.js"
 import * as g from "./git.js"
-import { acquireLoad } from "./load-guard.js"
-
 type HandlerContext = {
   signal: AbortSignal
   error: (type: string, message: string, data?: unknown) => never
@@ -14,18 +12,13 @@ type AnyInput = { directory?: string }
 export default Plugin.define({
   id: "prudentdev.git-control",
   async setup(ctx) {
-    // Double-activation safety net: OpenCode activates a plugin by auto-discovering
-    // ~/.config/opencode/plugins/ AND by `plugins` config entries, and a reload sets
-    // the NEW activation up BEFORE disposing the OLD one. A "first one wins, the
-    // rest skip" guard therefore leaves the surviving slot holding nothing once the
-    // old slot is disposed (the observed "RPC is unavailable: git-control" bug).
-    // The refcounted gate registers the RPC contract once per process and keeps it
-    // alive until the LAST activation is disposed — see src/load-guard.ts.
-    const gate = acquireLoad("prudentdev.git-control")
-    if (!gate.primary) {
-      console.log("[git-control] already registered in this process — joining the existing registration")
-      return gate.dispose
-    }
+    // Per-slot ownership: the supervisor tears a slot's registrations down when
+    // the slot goes away, and a reload sets the NEW activation up BEFORE disposing
+    // the old one. A "register once per process" guard therefore strands the
+    // surviving slot with nothing (the observed "RPC is unavailable: git-control"
+    // bug) — every activation must register its own contract. The double-load trap
+    // is closed at install time instead: bin/cli.mjs strips `plugins` entries
+    // pointing back into the auto-discovered folder.
     let registration: Awaited<ReturnType<typeof ctx.rpc.register>> | undefined
 
     // Precedence: explicit input.directory (desktop GUI, multi-project windows)
@@ -203,18 +196,12 @@ export default Plugin.define({
         if (!hash || !path) return c.error("failed", "checkoutFile requires a commit hash and a file path")
         return mutate(input as AnyInput, c, () => g.checkoutFile(dir(input as AnyInput, c), hash!, path!, c.signal))
       },
-    }).catch((e: unknown) => {
-      // Registration failed: release the gate so the next activation retries
-      // instead of joining a registration that never happened.
-      gate.fail()
-      throw e
     })
 
     console.log(`[git-control] Git control panel ready in ${ctx.location.directory}`)
 
-    gate.adopt(() => {
+    return () => {
       void registration?.dispose()
-    })
-    return gate.dispose
+    }
   },
 })

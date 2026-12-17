@@ -2,22 +2,17 @@ import { createSignal } from "solid-js"
 import { Plugin } from "@opencode/plugin/tui"
 import { GitControl } from "./rpc.js"
 import type { BranchesOut, CommitOut, LogOut, OperateOut, StatusOut } from "./rpc.js"
-import { acquireLoad } from "./load-guard.js"
+
 
 const CREDIT = "opencode-git-control · made by PrudentDev · https://PrudentDev.com"
 
 export default Plugin.define({
   id: "prudentdev.git-control.tui",
   async setup(context) {
-    // Same refcounted safety net as the server part (src/load-guard.ts): a reload
-    // sets the new activation up before disposing the old one, so the badge slot
-    // and keymap must survive until the LAST activation is disposed — and a double
-    // setup() must still add exactly one of each.
-    const gate = acquireLoad("prudentdev.git-control.tui")
-    if (!gate.primary) {
-      console.log("[git-control] tui part already registered in this process — joining the existing panel")
-      return gate.dispose
-    }
+    // Per-slot ownership (same lesson as the server part): the supervisor removes
+    // a slot's UI registrations when the slot goes away, so every activation
+    // creates its own badge slot and keymap layer. The double-load trap is closed
+    // at install time instead (bin/cli.mjs strips duplicate `plugins` entries).
     const rpc = context.client.rpc(GitControl)
     const [badge, setBadge] = createSignal<string | null>(null)
     let panelOpen = false
@@ -312,10 +307,9 @@ export default Plugin.define({
       return options.filter((option) => option.title.toLowerCase().includes(q))
     }
 
-    gate.adopt(() => {
+    return () => {
       unsubscribe()
       unsubscribeSlot()
-    })
-    return gate.dispose
+    }
   },
 })
