@@ -138,9 +138,11 @@ function cmdInstall() {
     if (fs.existsSync(s)) fs.cpSync(s, path.join(target, f), { recursive: true });
   }
   console.log("  copied     : package files (src, dist, bin, package.json, …)");
-  const npm = spawnSync(NPM, ["install", "--omit=dev", "--no-audit", "--no-fund", "--loglevel=error"], {
+  // shell:true — Windows refuses CreateProcess of .cmd/.bat without a shell
+  const npm = spawnSync(`${NPM} install --omit=dev --no-audit --no-fund --loglevel=error`, {
     cwd: target,
     stdio: "inherit",
+    shell: true,
   });
   if (npm.status !== 0) {
     console.error("  FAILED     : npm install --omit=dev inside the target folder");
@@ -350,7 +352,7 @@ function findCopies(cdir) {
   }
   // npm global route
   try {
-    const g = spawnSync(NPM, ["root", "-g"], { encoding: "utf8", timeout: 30000 });
+    const g = spawnSync(`${NPM} root -g`, { encoding: "utf8", timeout: 30000, shell: true });
     if (!g.error && g.status === 0) push(path.join(g.stdout.trim(), PKG), "npm global");
   } catch {
     /* ignore */
