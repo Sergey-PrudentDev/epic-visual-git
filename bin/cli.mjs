@@ -19,6 +19,8 @@ const MATCH = /epic-visual-git|opencode-git-control/i;
 const SRC_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PACKAGE_FILES = ["src", "dist", "bin", "package.json", "README.md", "LICENSE"];
 const REQUIRED_DEPS = ["@opencode/plugin", "solid-js", "@opentui/core", "@opentui/solid"];
+// on Windows npm is a .cmd batch file; spawnSync needs the resolved name
+const NPM = process.platform === "win32" ? "npm.cmd" : "npm";
 const GUI_BUNDLE = ["dist", "gui-experimental.cjs"];
 
 const argv = process.argv.slice(2);
@@ -44,6 +46,9 @@ function configDir() {
 }
 
 function dataDir() {
+  // --home isolates everything (config, data, log) so clean-machine dry runs
+  // never read the real server log
+  if (opts.home) return path.join(path.resolve(opts.home), ".local", "share", "opencode");
   if (isWin()) return path.join(os.homedir(), ".local", "share", "opencode");
   return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local", "share"), "opencode");
 }
@@ -133,7 +138,7 @@ function cmdInstall() {
     if (fs.existsSync(s)) fs.cpSync(s, path.join(target, f), { recursive: true });
   }
   console.log("  copied     : package files (src, dist, bin, package.json, …)");
-  const npm = spawnSync("npm", ["install", "--omit=dev", "--no-audit", "--no-fund", "--loglevel=error"], {
+  const npm = spawnSync(NPM, ["install", "--omit=dev", "--no-audit", "--no-fund", "--loglevel=error"], {
     cwd: target,
     stdio: "inherit",
   });
@@ -345,7 +350,7 @@ function findCopies(cdir) {
   }
   // npm global route
   try {
-    const g = spawnSync("npm", ["root", "-g"], { encoding: "utf8", timeout: 30000 });
+    const g = spawnSync(NPM, ["root", "-g"], { encoding: "utf8", timeout: 30000 });
     if (!g.error && g.status === 0) push(path.join(g.stdout.trim(), PKG), "npm global");
   } catch {
     /* ignore */
