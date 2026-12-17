@@ -277,10 +277,14 @@ function detectOpenCode() {
 }
 
 // The server re-logs "loading plugin" on every watcher reload inside the same
-// run id, so a raw line count over the log tail is meaningless. What identifies
-// double activation is a BURST: two "loading plugin" lines milliseconds apart at
-// one startup (auto-discovery + config entry), while distinct startups/reloads
-// are far more than 50ms apart.
+// run id, so a raw line count over the log tail is meaningless; grouping the
+// lines into bursts (consecutive lines <=50ms apart) reports the latest
+// startup/reload size. Burst size alone no longer implies double activation:
+// Desktop activates one surface at a time (a multi-line burst is normal there)
+// and every activation owns its own RPC contract, so the config-entry trap is
+// checked structurally in cmdDoctor instead (see the trap check after
+// findCopies). Failed loads ARE decisive though — a rejected setup never
+// registers the contract, so they are counted and reported with their cause.
 function serverLoadReport() {
   const lp = logPath();
   if (!fs.existsSync(lp)) return { status: "no-log", path: lp };
@@ -308,7 +312,27 @@ function serverLoadReport() {
     else bursts.push([s]);
   }
   const latest = bursts[bursts.length - 1] || [];
-  return { status: "ok", path: lp, latestCount: latest.length, bursts: bursts.length };
+  // Failed loads in (and after) the latest burst mean the contract never
+  // registered; earlier historical failures are noise and must not FAIL doctor.
+  const since = latest.length ? latest[0] - 500 : 0;
+  let failedLoads = 0;
+  let lastFailure = "";
+  const failRe = /timestamp=(\d{4}-\d{2}-\d{2}T[\d:.]+Z)[^\n]*?message="failed to load plugin"[^\n]*?plugin\.id=(\S+)[^\n]*?cause="([^"]*)"/g;
+  while ((m = failRe.exec(text))) {
+    if (!/prudentdev\.git-control/.test(m[2])) continue;
+    const t = Date.parse(m[1]);
+    if (!Number.isNaN(t) && t < since) continue;
+    failedLoads += 1;
+    lastFailure = m[3];
+  }
+  return {
+    status: "ok",
+    path: lp,
+    latestCount: latest.length,
+    bursts: bursts.length,
+    failedLoads,
+    lastFailure,
+  };
 }
 
 function findCopies(cdir) {
@@ -378,6 +402,44 @@ function cmdDoctor() {
   if (copies.length > 1) {
     warns.push(`multiple copies registered (${copies.map((c) => c.path).join(" ; ")}) — each activates separately`);
   }
+  // Structural double-activation trap: a `plugins` config entry resolving to
+  // the auto-discovered folder activates the same folder twice. findCopies()
+  // de-duplicates by realpath so the trap is invisible to it — compare config
+  // entries against the discovered copy instead. (An entry pointing at the npm
+  // global package is the normal `opencode plugin add` shape, not the trap.)
+  const discovered = copies.find((c) => c.route === "auto-discovery");
+  const trapEntries = [];
+  const cfgForTrap = readConfigFile(cdir);
+  if (discovered && cfgForTrap) {
+    for (const e of parsePlugins(cfgForTrap.raw) || []) {
+      if (!MATCH.test(e)) continue;
+      let p = null;
+      if (e.startsWith(".")) {
+        p = path.resolve(cdir, e);
+      } else {
+        try {
+          p = path.dirname(createRequire(path.join(cdir, "doctor-probe.cjs")).resolve(e));
+        } catch {
+          p = null;
+        }
+      }
+      if (!p) continue;
+      let real;
+      try {
+        real = fs.realpathSync(p);
+      } catch {
+        real = p;
+      }
+      if (discovered.path === p || discovered.path === real) trapEntries.push(e);
+    }
+  }
+  if (trapEntries.length > 0) {
+    fails.push(
+      `plugins config entr${trapEntries.length > 1 ? "ies" : "y"} ${trapEntries.map((e) => `"${e}"`).join(", ")} ` +
+        `point into the auto-discovered plugins folder — the plugin would activate twice; remove the entry ` +
+        `(the install command strips it) and restart OpenCode`,
+    );
+  }
   const primary = copies[0];
   if (primary) {
     console.log(`  package    : ${packageVersionAt(primary.path)} at ${primary.path}   [route: ${primary.route}]`);
@@ -433,12 +495,20 @@ function cmdDoctor() {
     warns.push("no server log found — start/reload OpenCode, then re-run doctor");
   } else {
     console.log(`  server log : ${loads.path} (${loads.bursts} startup/reload bursts in tail)`);
+    if ((loads.failedLoads ?? 0) > 0) {
+      fails.push(
+        `${loads.failedLoads} failed plugin load(s) in/after the latest burst — last cause: ${loads.lastFailure}; ` +
+          `the RPC contract never registered, fix the cause and reload OpenCode`,
+      );
+    }
     if (loads.latestCount === 1) {
       console.log("  load count : 1  ✓ exactly one activation in the latest startup/reload burst");
     } else if (loads.latestCount > 1) {
-      fails.push(
-        `load count is ${loads.latestCount}, not 1 — a plugins config entry points into the auto-discovered ` +
-          `plugins folder; remove that entry (or delete the folder copy) and restart OpenCode`,
+      // Desktop activates one surface at a time and every activation owns its
+      // own RPC contract, so a multi-line burst is normal there; the double-
+      // activation trap is checked structurally above, not inferred from size.
+      console.log(
+        `  load count : ${loads.latestCount}  — activations in the latest burst (one per Desktop surface; each owns its contract)`,
       );
     } else {
       console.log("  load count : 0 in the latest burst — installed but not active yet");
