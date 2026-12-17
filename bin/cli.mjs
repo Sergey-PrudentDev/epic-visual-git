@@ -141,14 +141,12 @@ function cmdInstall() {
     console.error("  FAILED     : npm install --omit=dev inside the target folder");
     process.exit(1);
   }
-  const req = createRequire(path.join(target, "install-probe.cjs"));
+  // "installed" = the package sits flat in the target's node_modules. (A
+  // createRequire() probe of the bare entry would false-fail: @opencode/plugin's
+  // exports map is ESM-only, no "require" condition.)
   const problems = [];
   for (const d of REQUIRED_DEPS) {
-    try {
-      req.resolve(d);
-    } catch {
-      problems.push(d);
-    }
+    if (!fs.existsSync(path.join(target, "node_modules", ...d.split("/"), "package.json"))) problems.push(d);
   }
   if (!fs.existsSync(path.join(target, ...GUI_BUNDLE))) problems.push("dist/gui-experimental.cjs (GUI bundle)");
   if (problems.length) {
@@ -376,14 +374,14 @@ function cmdDoctor() {
   const primary = copies[0];
   if (primary) {
     console.log(`  package    : ${packageVersionAt(primary.path)} at ${primary.path}   [route: ${primary.route}]`);
-    const req = createRequire(path.join(primary.path, "doctor-probe.cjs"));
     const depLines = [];
     for (const d of REQUIRED_DEPS) {
+      const depPkg = path.join(primary.path, "node_modules", ...d.split("/"), "package.json");
       try {
-        const vp = JSON.parse(fs.readFileSync(req.resolve(path.join(d, "package.json")), "utf8")).version;
+        const vp = JSON.parse(fs.readFileSync(depPkg, "utf8")).version;
         depLines.push(`${d} ${vp}`);
       } catch {
-        fails.push(`dependency not resolvable from the installed copy: ${d}`);
+        fails.push(`dependency not installed in the copy: ${d}`);
       }
     }
     if (depLines.length) console.log(`  deps       : ${depLines.join("  ·  ")}`);
@@ -398,7 +396,9 @@ function cmdDoctor() {
     const oc = detectOpenCode();
     let sdkVersion = "?";
     try {
-      sdkVersion = JSON.parse(fs.readFileSync(req.resolve(path.join("@opencode/plugin", "package.json")), "utf8")).version;
+      sdkVersion = JSON.parse(
+        fs.readFileSync(path.join(primary.path, "node_modules", "@opencode", "plugin", "package.json"), "utf8"),
+      ).version;
     } catch {
       /* already failed above */
     }
