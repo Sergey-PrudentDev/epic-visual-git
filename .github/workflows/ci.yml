@@ -1,0 +1,61 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+
+  verify-install:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Pack the publishable tarball
+        run: npm pack --silent
+      - name: Documented install into a clean HOME, then doctor
+        run: |
+          set -euo pipefail
+          TARBALL=$(ls epic-visual-git-*.tgz)
+          CLEAN_HOME="$RUNNER_TEMP/clean-home"
+          mkdir -p "$CLEAN_HOME/.config/opencode"
+          # an unrelated entry proves install() is surgical and adds no registration
+          echo '{"plugins": ["some-other-plugin"], "model": "x"}' > "$CLEAN_HOME/.config/opencode/opencode.json"
+          npm install -g "./$TARBALL" --no-audit --no-fund
+          epic-visual-git install --home "$CLEAN_HOME/.config/opencode"
+          epic-visual-git doctor --home "$CLEAN_HOME/.config/opencode"
+      - name: Single-registration invariant (no entry into the plugins folder)
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("fs");
+            const p = process.argv[1];
+            const raw = fs.readFileSync(p, "utf8");
+            const m = /"plugins"\s*:\s*\[([\s\S]*?)\]/.exec(raw);
+            if (m && /epic-visual-git|opencode-git-control/i.test(m[1])) {
+              console.error("FAIL: a plugins entry still points at the plugin folder");
+              process.exit(1);
+            }
+            if (!/some-other-plugin/.test(raw)) {
+              console.error("FAIL: install() clobbered unrelated config");
+              process.exit(1);
+            }
+            console.log("single-registration invariant: OK (untouched other entries, no plugin entry)");
+          ' "$RUNNER_TEMP/clean-home/.config/opencode/opencode.json"
+      - name: install() is idempotent (run twice, still one registration)
+        run: |
+          set -euo pipefail
+          epic-visual-git install --home "$RUNNER_TEMP/clean-home/.config/opencode"
+          epic-visual-git doctor --home "$RUNNER_TEMP/clean-home/.config/opencode"

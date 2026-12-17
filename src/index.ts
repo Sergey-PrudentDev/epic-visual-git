@@ -1,6 +1,7 @@
 import { Plugin } from "@opencode/plugin"
 import { GitControl } from "./rpc.js"
 import * as g from "./git.js"
+import { claimLoad, releaseLoad } from "./load-guard.js"
 
 type HandlerContext = {
   signal: AbortSignal
@@ -13,6 +14,14 @@ type AnyInput = { directory?: string }
 export default Plugin.define({
   id: "prudentdev.git-control",
   async setup(ctx) {
+    // Double-activation safety net: OpenCode activates a plugin by auto-discovering
+    // ~/.config/opencode/plugins/ AND by `plugins` config entries; an entry pointing
+    // back into the discovered folder activates it twice. Only the first setup() in
+    // this process registers the RPC contract — see src/load-guard.ts.
+    if (!claimLoad("prudentdev.git-control")) {
+      console.log("[git-control] already registered in this process — ignoring duplicate load")
+      return () => {}
+    }
     let registration: Awaited<ReturnType<typeof ctx.rpc.register>> | undefined
 
     // Precedence: explicit input.directory (desktop GUI, multi-project windows)
@@ -195,6 +204,7 @@ export default Plugin.define({
     console.log(`[git-control] Git control panel ready in ${ctx.location.directory}`)
 
     return () => {
+      releaseLoad("prudentdev.git-control")
       void registration?.dispose()
     }
   },

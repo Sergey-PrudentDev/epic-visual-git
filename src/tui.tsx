@@ -2,12 +2,19 @@ import { createSignal } from "solid-js"
 import { Plugin } from "@opencode/plugin/tui"
 import { GitControl } from "./rpc.js"
 import type { BranchesOut, CommitOut, LogOut, OperateOut, StatusOut } from "./rpc.js"
+import { claimLoad, releaseLoad } from "./load-guard.js"
 
 const CREDIT = "opencode-git-control · made by PrudentDev · https://PrudentDev.com"
 
 export default Plugin.define({
   id: "prudentdev.git-control.tui",
   async setup(context) {
+    // Same double-activation safety net as the server part (src/load-guard.ts):
+    // a second concurrent setup() must not add a second badge slot or keymap.
+    if (!claimLoad("prudentdev.git-control.tui")) {
+      console.log("[git-control] tui part already registered in this process — ignoring duplicate load")
+      return () => {}
+    }
     const rpc = context.client.rpc(GitControl)
     const [badge, setBadge] = createSignal<string | null>(null)
     let panelOpen = false
@@ -303,6 +310,7 @@ export default Plugin.define({
     }
 
     return () => {
+      releaseLoad("prudentdev.git-control.tui")
       unsubscribe()
       unsubscribeSlot()
     }

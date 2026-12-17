@@ -1,6 +1,6 @@
 {
   "name": "epic-visual-git",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "type": "module",
   "description": "Epic Visual Git — an interactive Git control panel for OpenCode: branches, fetch, pull, stage, commit, merge, push, one-tap pull requests in your browser, colored diffs, and commit-level undo/apply from the OpenCode Desktop panel or the TUI. Made with love by PrudentDev.",
   "keywords": [
@@ -29,26 +29,31 @@
     "./rpc": "./src/rpc.ts",
     "./gui-experimental": "./dist/gui-experimental.cjs"
   },
+  "bin": {
+    "epic-visual-git": "./bin/cli.mjs"
+  },
   "files": [
     "src",
     "dist",
+    "bin",
     "README.md",
     "LICENSE"
   ],
   "scripts": {
-    "build": "vite build"
+    "build": "vite build",
+    "test": "tsx test/idempotency.test.ts",
+    "doctor": "node bin/cli.mjs doctor"
   },
   "dependencies": {
-    "@opencode/plugin": "^2.2.6"
+    "@opencode/plugin": "2.5.1",
+    "@opentui/core": "^0.8.3",
+    "@opentui/solid": "^0.8.3",
+    "solid-js": "^1.9.18"
   },
   "devDependencies": {
-    "solid-js": "^1.9.0",
+    "esbuild": "^0.28.2",
+    "tsx": "^4.20.3",
     "vite": "^7.0.0",
     "vite-plugin-solid": "^2.11.0"
-  },
-  "peerDependencies": {
-    "@opentui/core": ">=0.6.6",
-    "@opentui/solid": ">=0.6.6",
-    "solid-js": ">=1.9.0"
   }
 }
