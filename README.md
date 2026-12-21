@@ -79,6 +79,10 @@ npm run build   # vite build -> dist/gui-experimental.cjs (the desktop GUI bundl
 npm test        # per-slot ownership + GUI harness + doctor liveness suites
 ```
 
+The published npm tarball also ships the `test/` suite so users can audit the
+invariants it pins (including the server-log format fixtures); running it needs
+a checkout with devDependencies installed (`npm ci`), as above.
+
 To try your checkout against your own OpenCode, place the folder under `~/.config/opencode/plugins/` (any folder
 name) — but remember it is the legacy route: source edits hot-reload through the plugin watcher, and after changing
 `src/gui.tsx` rebuild `dist/` (`vite build --watch` reloads the GUI live). A checkout in the plugins folder plus a

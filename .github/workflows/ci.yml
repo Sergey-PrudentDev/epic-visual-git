@@ -25,6 +25,20 @@ jobs:
           node-version: 24
       - name: Pack the publishable tarball
         run: npm pack --silent
+      - name: Tarball contents (tests ship for audit; runtime files present)
+        run: |
+          set -euo pipefail
+          TARBALL=$(ls epic-visual-git-*.tgz)
+          LISTING=$(tar -tzf "$TARBALL")
+          for f in package/bin/cli.mjs package/dist/gui-experimental.cjs package/src/index.ts \
+                   package/test/doctor-liveness.test.ts package/test/gui-harness.test.ts package/test/idempotency.test.ts; do
+            echo "$LISTING" | grep -qx "$f" || { echo "FAIL: $f missing from the publishable tarball"; exit 1; }
+          done
+          # the unquoted-id regression fixture must be inside what users get,
+          # not just in the repo
+          tar -xzOf "$TARBALL" package/test/doctor-liveness.test.ts | grep -q 'id=epic-visual-git' \
+            || { echo "FAIL: unquoted-id fixture not in the shipped test suite"; exit 1; }
+          echo "tarball contents: OK (bin, dist, src, full test suite + unquoted-id fixture ship)"
       - name: Documented install into a clean HOME (JSON config, JSONC fixture, doctor honesty)
         run: |
           set -euo pipefail

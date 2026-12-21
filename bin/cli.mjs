@@ -519,6 +519,18 @@ export function classifyProbe(text) {
   return "unknown";
 }
 
+// The ping ledger SURVIVES server restarts, so a raw timestamp only proves
+// that SOME session saw the surface: a 4-day-old "registered" ping from a dead
+// Desktop session must not read as live (the same drift argument as the log
+// lines). A ping newer than the current service start is valid — the current
+// run recorded it; when the service start is unknown, fall back to a TTL.
+export const PING_TTL_MS = 48 * 60 * 60 * 1000;
+export function classifyPing(pingTs, serviceStart, now = Date.now()) {
+  if (!pingTs) return "none";
+  if (serviceStart) return pingTs >= serviceStart ? "fresh" : "stale";
+  return now - pingTs <= PING_TTL_MS ? "fresh" : "stale";
+}
+
 function rpcProbe() {
   const cli = resolveCli();
   if (!cli || !cli.exe) return { status: "no-cli", cli };
@@ -856,17 +868,27 @@ function cmdDoctor() {
   }
 
   // Three different questions, reported separately: server contract, TUI
-  // surface, GUI surface. A log line never answers any of them.
-  console.log(`  gui surface: ${ledger.gui ? `registered in Desktop (pinged ${fmtTs(ledger.gui)})` : "never registered (no GUI panel / /git in a live Desktop)"}`);
-  console.log(`  tui surface: ${ledger.tui ? `registered (pinged ${fmtTs(ledger.tui)})` : "not seen in a TUI since last server start"}`);
+  // surface, GUI surface. A log line never answers any of them, and a ping
+  // only counts for the CURRENT service run (classifyPing): the ledger
+  // survives restarts, so a stale ping from a dead session must not read as
+  // live — same drift argument as the log lines.
+  const serviceStart = svc?.startedAt || logRunStart();
+  const guiPing = classifyPing(ledger.gui, serviceStart);
+  const tuiPing = classifyPing(ledger.tui, serviceStart);
+  const staleNote = (ts) =>
+    `STALE — last ping ${fmtTs(ts)} belongs to an earlier service run (or is older than ${PING_TTL_MS / 3600000}h): ` +
+    `the current host session has NOT pinged, treat /git as absent until it does`;
+  console.log(`  gui surface: ${guiPing === "fresh" ? `registered in Desktop (pinged ${fmtTs(ledger.gui)})` : guiPing === "stale" ? staleNote(ledger.gui) : "never registered (no GUI panel / /git in a live Desktop)"}`);
+  console.log(`  tui surface: ${tuiPing === "fresh" ? `registered (pinged ${fmtTs(ledger.tui)})` : tuiPing === "stale" ? staleNote(ledger.tui) : "not seen in a TUI since last server start"}`);
   if (probe.status === "registered") {
-    if (desktop && !ledger.gui) {
+    if (desktop && guiPing !== "fresh") {
       fails.push(
-        "Desktop is running but the GUI part has never registered (no ping): /git is absent from the command " +
-          "palette — fully quit OpenCode Desktop and relaunch it, then re-run doctor",
+        `Desktop is running but the GUI part has not pinged in the current service run` +
+          (guiPing === "stale" ? ` (last ping ${fmtTs(ledger.gui)} is stale)` : " (no ping at all)") +
+          `: /git is absent from the command palette — fully quit OpenCode Desktop and relaunch it, then re-run doctor`,
       );
-    } else if (!ledger.gui && !ledger.tui) {
-      warns.push("no host surface has pinged the server yet; /git cannot be registered in any host until Desktop or a TUI session loads the plugin");
+    } else if (guiPing !== "fresh" && tuiPing !== "fresh") {
+      warns.push("no host surface has pinged the server in the current service run; /git cannot be registered in any host until Desktop or a TUI session loads the plugin");
     }
   }
 
@@ -877,7 +899,6 @@ function cmdDoctor() {
   // and OVERRIDES log parsing: log line formats drift (the server logs the id
   // unquoted for package-name routes), the live RPC answer does not drift.
   if (primary) {
-    const serviceStart = svc?.startedAt || logRunStart();
     const pluginMtime = pluginMtimeAt(primary);
     const probeProvesLoad = probe.status === "registered";
     const reloadedSince = loads.lastStamp !== null && pluginMtime > 0 && loads.lastStamp >= pluginMtime;

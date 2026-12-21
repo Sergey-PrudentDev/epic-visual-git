@@ -12,7 +12,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFil
 import { tmpdir } from "node:os";
 import path, { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { classifyProbe, insertTopLevelKey, lineDiff, parseLoadLines } from "../bin/cli.mjs";
+import { classifyPing, classifyProbe, insertTopLevelKey, lineDiff, parseLoadLines } from "../bin/cli.mjs";
 
 // ------------------------------------------------------- probe classifier ----
 assert.equal(
@@ -28,6 +28,23 @@ assert.equal(
 );
 assert.equal(classifyProbe("Error: connect ECONNREFUSED 127.0.0.1:4096"), "no-service", "connection refused = no service");
 assert.equal(classifyProbe("something unexpected"), "unknown", "unclassified stays unclassified (never green)");
+
+// ------------------------------------------------- ping staleness (TTL) ----
+// The ledger survives restarts: a ping only proves the CURRENT service run saw
+// the surface. A 4-day-old ping from a dead Desktop session must read STALE,
+// not "registered" — and a long-lived healthy session (service started before
+// the ping) must stay fresh even when the ping is days old.
+{
+  const NOW = Date.parse("2026-12-21T12:00:00Z");
+  const SVC = Date.parse("2026-12-17T05:37:37Z");
+  assert.equal(classifyPing(null, SVC, NOW), "none", "no ping = none");
+  assert.equal(classifyPing(SVC + 60_000, SVC, NOW), "fresh", "ping after service start = current run saw it");
+  assert.equal(classifyPing(SVC - 60_000, SVC, NOW), "stale", "ping from a dead session predating the current run");
+  assert.equal(classifyPing(NOW - 4 * 86_400_000, SVC, NOW), "fresh", "4-day-old ping is FRESH when the service has run that long (healthy long-lived Desktop)");
+  assert.equal(classifyPing(NOW - 60_000, null, NOW), "fresh", "no service start: within TTL");
+  assert.equal(classifyPing(NOW - 49 * 3_600_000, null, NOW), "stale", "no service start: beyond the 48h TTL");
+  assert.equal(classifyPing(NOW - 4 * 86_400_000, null, NOW), "stale", "the 4-day dead-session ping is stale even without a service start");
+}
 
 // ------------------------------------------------- server load-line parsing ----
 // OpenCode logs the plugin id QUOTED for path ids but UNQUOTED for package-name
