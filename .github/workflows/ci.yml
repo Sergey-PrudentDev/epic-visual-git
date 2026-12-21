@@ -38,9 +38,16 @@ jobs:
           # doctor must FAIL on a machine with no running OpenCode service —
           # it must never print OK when the plugin cannot be live
           set +e
+          epic-visual-git install --home "$CLEAN_HOME/.config/opencode" > "$RUNNER_TEMP/install-1.txt" 2>&1
+          RC_INSTALL=$?
           epic-visual-git doctor --home "$CLEAN_HOME/.config/opencode" > "$RUNNER_TEMP/doctor-1.txt" 2>&1
           RC=$?
           set -e
+          echo "--- install exit: $RC_INSTALL ---"
+          cat "$RUNNER_TEMP/install-1.txt"
+          echo "--- doctor exit: $RC (must be non-zero: no service on a clean runner) ---"
+          cat "$RUNNER_TEMP/doctor-1.txt"
+          test "$RC_INSTALL" -eq 0
           test "$RC" -ne 0
           grep -q "verdict    : FAIL" "$RUNNER_TEMP/doctor-1.txt"
           grep -qE "no running OpenCode service" "$RUNNER_TEMP/doctor-1.txt"
