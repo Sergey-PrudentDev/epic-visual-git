@@ -910,7 +910,17 @@ function cmdDoctor() {
 // ------------------------------------------------------------------ main ----
 // Guarded so test files can import the pure helpers (insertTopLevelKey,
 // lineDiff, classifyProbe) without running a command or exiting the process.
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.join(SRC_ROOT, "bin", "cli.mjs");
+// Compare REAL paths: on Linux/macOS npm installs the bin as a symlink, so
+// process.argv[1] is the symlink path while import.meta.url is the resolved
+// module path (a raw compare silently no-op'd every invocation there).
+function isEntryModule() {
+  try {
+    return fs.realpathSync(process.argv[1] || "") === fileURLToPath(import.meta.url);
+  } catch {
+    return false;
+  }
+}
+const isMain = isEntryModule();
 if (isMain) {
   if (command === "install") cmdInstall();
   else if (command === "doctor") cmdDoctor();
