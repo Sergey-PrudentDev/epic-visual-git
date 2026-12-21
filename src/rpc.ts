@@ -242,6 +242,14 @@ export const GitControl = Rpc.define({
       output: OPERATE,
       errors: ERRORS,
     },
+    // Surface liveness beacon: the GUI part calls this when it registers in the
+    // Desktop host, the TUI part when it registers in a terminal. The server
+    // persists the ledger to the data dir so `doctor` can answer "is /git
+    // actually registered in a live host?" instead of guessing from logs.
+    ping: {
+      input: input({ surface: { type: "string", enum: ["gui", "tui"] } }, ["surface"]),
+      output: obj({ ok: bool }),
+    },
   },
   events: {
     updated: { schema: obj({}) },

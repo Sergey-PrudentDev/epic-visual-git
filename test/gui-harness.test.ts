@@ -1,0 +1,121 @@
+// GUI host harness: drives the Desktop GUI part the way the real host would —
+// bundle it, call setup() with a mock host context, then assert (a) the slash
+// command registers under the single-sourced name and (b) the panel component
+// actually renders (server-side Solid render, no browser needed). Headless
+// `opencode serve` cannot answer this question; this harness can.
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path, { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { build } from "esbuild";
+import { GIT_SLASH_NAME, GIT_SLASH_ALIASES } from "../src/names.ts";
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const workDir = mkdtempSync(join(tmpdir(), "gitc-gui-"));
+
+const pings: { surface?: string }[] = [];
+const added = new Map<string, unknown[]>();
+
+const guiCtx = {
+  id: "prudentdev.git-control",
+  t: (key: string) => key,
+  sessions: { current: () => ({ directory: workDir }) },
+  layout: {
+    toggle: () => {},
+    open: () => {},
+    state: () => "closed",
+  },
+  add: (token: string, item: unknown) => {
+    const list = added.get(token) ?? [];
+    list.push(item);
+    added.set(token, list);
+  },
+  client: {
+    rpc: () => ({
+      ping: async (input: { surface: string }) => {
+        pings.push(input);
+        return { ok: true };
+      },
+      status: async () => ({
+        isRepo: false,
+        branch: null,
+        upstream: null,
+        ahead: 0,
+        behind: 0,
+        remotes: [],
+        files: [],
+        staged: 0,
+        unstaged: 0,
+        untracked: 0,
+        merging: false,
+      }),
+      events: { on: () => () => {} },
+    }),
+  },
+};
+
+const bundleOut = path.join(repoRoot, "node_modules", ".gitc-test", "gui.mjs");
+await build({
+  entryPoints: [path.join(repoRoot, "test", "gui-harness-entry.ts")],
+  bundle: true,
+  format: "esm",
+  platform: "node",
+  outfile: bundleOut,
+  tsconfigRaw: "",
+  jsx: "automatic",
+  // the project tsconfig sets jsxImportSource: "solid-js"; esbuild injects
+  // `import { jsx } from "solid-js/jsx-runtime"` for JSX files, and solid-js
+  // does not export that subpath — alias it to the capture stub (same trick as
+  // the TUI bundle in idempotency.test.ts). The real solid-js core (signals,
+  // roots) still runs, inside createRoot in the harness entry.
+  jsxImportSource: "solid-js",
+  alias: {
+    "solid-js/jsx-runtime": path.join(repoRoot, "test", "jsx-capture-stub.mjs"),
+    "@opencode/plugin/gui": path.join(repoRoot, "test", "plugin-gui-mock.mjs"),
+    "@opencode/plugin/rpc": path.join(repoRoot, "test", "plugin-rpc-mock.mjs"),
+  },
+  logLevel: "silent",
+});
+// one runtime instance for both the component and the walker
+const harness = (await import(pathToFileURL(bundleOut).href)) as {
+  gui: { setup: (ctx: unknown) => void };
+  renderPanel: (render: (props: unknown) => unknown, props: unknown) => { text: string; classes: string[] };
+};
+const guiPart = harness.gui;
+const { renderPanel } = harness;
+
+guiPart.setup(guiCtx as never);
+
+// (a) slash name is single-sourced and unambiguous
+const commands = (added.get("command") ?? []) as (() => Record<string, unknown>)[];
+assert.ok(commands.length >= 1, "GUI part registers at least one Command");
+const cmd = commands[0]();
+assert.equal(cmd.slash && (cmd.slash as { name: string }).name, GIT_SLASH_NAME, "slash command uses the single-sourced name");
+assert.ok(
+  !(GIT_SLASH_ALIASES as readonly string[]).includes(GIT_SLASH_NAME),
+  "alias set never contains the name itself (no self-collision)",
+);
+
+// both parts import the single source; no literal slash-name declarations left
+for (const file of ["src/gui.tsx", "src/tui.tsx"]) {
+  const src = readFileSync(path.join(repoRoot, file), "utf8");
+  assert.match(src, /from "\.\/names\.js"/, `${file} imports the single source`);
+  assert.ok(!/slash:\s*\{\s*name:\s*"/.test(src), `${file} declares no literal slash name`);
+}
+
+// (b) the panel really renders
+const panels = (added.get("panel") ?? []) as { render: (props: unknown) => unknown }[];
+assert.ok(panels.length >= 1, "GUI part registers the side panel");
+const rendered = renderPanel(panels[0].render as (props: unknown) => unknown, {
+  session: { directory: workDir },
+});
+assert.ok(rendered.classes.includes("ggc"), "panel root markup rendered");
+assert.match(rendered.text, /Epic Visual Git/, "PrudentDev credit rendered");
+
+// (c) the surface beacon fired toward the server
+assert.ok(pings.some((p) => p.surface === "gui"), "GUI part pinged the server (surface beacon)");
+
+console.log(
+  "gui-harness test: OK — /git single-sourced, panel renders server-side, GUI surface beacon fires",
+);

@@ -1,6 +1,45 @@
 import { Plugin } from "@opencode/plugin"
 import { GitControl } from "./rpc.js"
 import * as g from "./git.js"
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { homedir } from "node:os"
+import { join } from "node:path"
+
+// ---------------------------------------------------------------------------
+// Surface liveness ledger.
+//
+// The GUI part pings this contract when it registers in the Desktop host, the
+// TUI part when it registers in a terminal. The ledger is MODULE-global (not
+// per-slot): it answers "has a GUI/TUI surface registered since this server
+// process started?", which is the question `doctor` needs to stay honest about
+// slash registration. It is persisted to the data dir so an out-of-process
+// doctor can read it.
+// ---------------------------------------------------------------------------
+function dataDir(): string {
+  if (process.platform === "win32") return join(homedir(), ".local", "share", "opencode")
+  return join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "opencode")
+}
+
+const pingLedgerPath = () => join(dataDir(), "git-control-pings.json")
+
+const surfaceLedger: Record<string, number> = {}
+
+function recordPing(surface: string): void {
+  surfaceLedger[surface] = Date.now()
+  try {
+    let current: Record<string, number> = {}
+    try {
+      current = JSON.parse(readFileSync(pingLedgerPath(), "utf8"))
+    } catch {
+      /* first write */
+    }
+    current[surface] = surfaceLedger[surface]
+    mkdirSync(dataDir(), { recursive: true })
+    writeFileSync(pingLedgerPath(), JSON.stringify(current))
+  } catch {
+    // best effort: the in-memory ledger still serves same-process readers
+  }
+}
 type HandlerContext = {
   signal: AbortSignal
   error: (type: string, message: string, data?: unknown) => never
@@ -16,9 +55,10 @@ export default Plugin.define({
     // the slot goes away, and a reload sets the NEW activation up BEFORE disposing
     // the old one. A "register once per process" guard therefore strands the
     // surviving slot with nothing (the observed "RPC is unavailable: git-control"
-    // bug) — every activation must register its own contract. The double-load trap
-    // is closed at install time instead: bin/cli.mjs strips `plugins` entries
-    // pointing back into the auto-discovered folder.
+    // bug) — every activation must register its own contract. The double-load
+    // trap is closed structurally at install/doctor time instead: bin/cli.mjs
+    // registers the npm-name config entry (the supported route) and doctor
+    // fails on a `plugins` entry pointing back into the auto-discovered folder.
     let registration: Awaited<ReturnType<typeof ctx.rpc.register>> | undefined
 
     // Precedence: explicit input.directory (desktop GUI, multi-project windows)
@@ -195,6 +235,14 @@ export default Plugin.define({
         const { hash, path } = input as { hash?: string; path?: string }
         if (!hash || !path) return c.error("failed", "checkoutFile requires a commit hash and a file path")
         return mutate(input as AnyInput, c, () => g.checkoutFile(dir(input as AnyInput, c), hash!, path!, c.signal))
+      },
+
+      // Surface liveness beacon (see the ledger above). Fire-and-forget from the
+      // GUI/TUI parts; never fails the caller.
+      ping: async (input) => {
+        const surface = (input as { surface?: string }).surface
+        if (surface === "gui" || surface === "tui") recordPing(surface)
+        return { ok: true }
       },
     })
 

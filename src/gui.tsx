@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSignal, ErrorBoundary, For, onCleanup, Show } from "solid-js"
 import { Command, MenuItem, Panel, Plugin, type PanelTab } from "@opencode/plugin/gui"
 import { GitControl } from "./rpc.js"
+import { GIT_SLASH_NAME } from "./names.js"
 import type { BranchesOut, CommitOut, DiffOut, LogOut, OperateOut, ShowOut, StatusOut } from "./rpc.js"
 
 const CREDIT = "Epic Visual Git · PrudentDev · https://PrudentDev.com"
@@ -109,6 +110,10 @@ export default Plugin.define({
   setup(ctx) {
     // ctx.client changes when the server restarts, so read it lazily on every call.
     const rpc = () => ctx.client.rpc(GitControl)
+    // Surface liveness beacon: when this runs, the GUI part is registered in the
+    // Desktop host (panel + /git). doctor reads the ledger the server persists
+    // to prove it instead of trusting log line counts.
+    void rpc().ping({ surface: "gui" }).catch(() => {})
 
     const tab: PanelTab = {
       id: "main",
@@ -154,7 +159,7 @@ export default Plugin.define({
         title: ctx.t("command.open"),
         keywords: "git branch commit push pull merge stage fetch",
         group: ctx.t("panel.title"),
-        slash: { name: "git" },
+        slash: { name: GIT_SLASH_NAME },
         enabled: !!ctx.sessions.current(),
         run: () => {
           const session = ctx.sessions.current()

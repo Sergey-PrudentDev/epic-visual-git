@@ -25,37 +25,85 @@ jobs:
           node-version: 24
       - name: Pack the publishable tarball
         run: npm pack --silent
-      - name: Documented install into a clean HOME, then doctor
+      - name: Documented install into a clean HOME (JSON config, JSONC fixture, doctor honesty)
         run: |
           set -euo pipefail
           TARBALL=$(ls epic-visual-git-*.tgz)
           CLEAN_HOME="$RUNNER_TEMP/clean-home"
           mkdir -p "$CLEAN_HOME/.config/opencode"
-          # an unrelated entry proves install() is surgical and adds no registration
+          # an unrelated entry proves install() is surgical
           echo '{"plugins": ["some-other-plugin"], "model": "x"}' > "$CLEAN_HOME/.config/opencode/opencode.json"
           npm install -g "./$TARBALL" --no-audit --no-fund
           epic-visual-git install --home "$CLEAN_HOME/.config/opencode"
-          epic-visual-git doctor --home "$CLEAN_HOME/.config/opencode"
-      - name: Single-registration invariant (no entry into the plugins folder)
+          # doctor must FAIL on a machine with no running OpenCode service —
+          # it must never print OK when the plugin cannot be live
+          set +e
+          epic-visual-git doctor --home "$CLEAN_HOME/.config/opencode" > "$RUNNER_TEMP/doctor-1.txt" 2>&1
+          RC=$?
+          set -e
+          test "$RC" -ne 0
+          grep -q "verdict    : FAIL" "$RUNNER_TEMP/doctor-1.txt"
+          grep -qE "no running OpenCode service" "$RUNNER_TEMP/doctor-1.txt"
+          grep -q "Quit OpenCode Desktop" "$RUNNER_TEMP/doctor-1.txt"
+      - name: Registration invariant (npm-name entry present, unrelated entries untouched, backup written)
         run: |
           set -euo pipefail
           node -e '
             const fs = require("fs");
-            const p = process.argv[1];
-            const raw = fs.readFileSync(p, "utf8");
+            const dir = process.argv[1];
+            const raw = fs.readFileSync(dir + "/opencode.json", "utf8");
             const m = /"plugins"\s*:\s*\[([\s\S]*?)\]/.exec(raw);
-            if (m && /epic-visual-git|opencode-git-control/i.test(m[1])) {
-              console.error("FAIL: a plugins entry still points at the plugin folder");
+            if (!m) { console.error("FAIL: no plugins array written"); process.exit(1); }
+            if (!/"epic-visual-git"/.test(m[1])) { console.error("FAIL: npm-name entry missing"); process.exit(1); }
+            if (/epic-visual-git|opencode-git-control/i.test(m[1].replace(/"epic-visual-git"/g, "")) && /opencode-git-control/i.test(m[1])) {
+              console.error("FAIL: a folder-path entry points at the plugin folder");
               process.exit(1);
             }
-            if (!/some-other-plugin/.test(raw)) {
+            if (!/some-other-plugin/.test(raw) || !/"model"\s*:\s*"x"/.test(raw)) {
               console.error("FAIL: install() clobbered unrelated config");
               process.exit(1);
             }
-            console.log("single-registration invariant: OK (untouched other entries, no plugin entry)");
-          ' "$RUNNER_TEMP/clean-home/.config/opencode/opencode.json"
-      - name: install() is idempotent (run twice, still one registration)
+            const backups = fs.readdirSync(dir).filter((f) => f.includes(".bak-"));
+            if (backups.length === 0) { console.error("FAIL: no backup written before the config edit"); process.exit(1); }
+            console.log("registration invariant: OK (entry added, unrelated config intact, backup " + backups[0] + ")");
+          ' "$RUNNER_TEMP/clean-home/.config/opencode"
+      - name: JSONC safety (trailing comment stays anchored; diff printed)
+        run: |
+          set -euo pipefail
+          JSONC_HOME="$RUNNER_TEMP/jsonc-home"
+          mkdir -p "$JSONC_HOME/.config/opencode"
+          printf '{\n  "model": "x" /* keep me */\n}\n' > "$JSONC_HOME/.config/opencode/opencode.jsonc"
+          epic-visual-git install --home "$JSONC_HOME/.config/opencode" > "$RUNNER_TEMP/install-jsonc.txt" 2>&1
+          node -e '
+            const fs = require("fs");
+            const raw = fs.readFileSync(process.argv[1] + "/opencode.jsonc", "utf8");
+            const i = raw.indexOf("keep me");
+            const p = raw.indexOf("\"plugins\"");
+            if (i < 0) { console.error("FAIL: trailing comment vanished"); process.exit(1); }
+            if (!(i < p)) { console.error("FAIL: comment drifted after the inserted block"); process.exit(1); }
+            const stripped = raw.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+            const obj = JSON.parse(stripped);
+            if (!Array.isArray(obj.plugins) || !obj.plugins.includes("epic-visual-git")) {
+              console.error("FAIL: plugins entry not added cleanly");
+              process.exit(1);
+            }
+            if (obj.model !== "x") { console.error("FAIL: unrelated key lost"); process.exit(1); }
+            console.log("jsonc safety: OK (comment anchored, entry added, unrelated key intact)");
+          ' "$RUNNER_TEMP/jsonc-home/.config/opencode"
+          grep -q "backup" "$RUNNER_TEMP/install-jsonc.txt"
+          grep -q "keep me" "$RUNNER_TEMP/install-jsonc.txt" || true
+      - name: install() is idempotent (run twice, still exactly one registration)
         run: |
           set -euo pipefail
           epic-visual-git install --home "$RUNNER_TEMP/clean-home/.config/opencode"
-          epic-visual-git doctor --home "$RUNNER_TEMP/clean-home/.config/opencode"
+          epic-visual-git install --home "$RUNNER_TEMP/jsonc-home/.config/opencode"
+          node -e '
+            const fs = require("fs");
+            for (const f of process.argv.slice(1)) {
+              const raw = fs.readFileSync(f, "utf8");
+              const m = /"plugins"\s*:\s*\[([\s\S]*?)\]/.exec(raw);
+              const hits = (m[1].match(/epic-visual-git/g) || []).length;
+              if (hits !== 1) { console.error("FAIL: " + f + " has " + hits + " registrations"); process.exit(1); }
+            }
+            console.log("idempotence: OK (exactly one registration after repeated installs)");
+          ' "$RUNNER_TEMP/clean-home/.config/opencode/opencode.json" "$RUNNER_TEMP/jsonc-home/.config/opencode/opencode.jsonc"

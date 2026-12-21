@@ -1,6 +1,7 @@
 import { createSignal } from "solid-js"
 import { Plugin } from "@opencode/plugin/tui"
 import { GitControl } from "./rpc.js"
+import { GIT_SLASH_NAME, GIT_SLASH_ALIASES } from "./names.js"
 import type { BranchesOut, CommitOut, LogOut, OperateOut, StatusOut } from "./rpc.js"
 
 
@@ -14,6 +15,9 @@ export default Plugin.define({
     // creates its own badge slot and keymap layer. The double-load trap is closed
     // at install time instead (bin/cli.mjs strips duplicate `plugins` entries).
     const rpc = context.client.rpc(GitControl)
+    // Surface liveness beacon so doctor can prove /git is registered in a live
+    // host. Fire-and-forget: a server that cannot answer must not break the TUI.
+    void rpc.ping({ surface: "tui" }).catch(() => {})
     const [badge, setBadge] = createSignal<string | null>(null)
     let panelOpen = false
 
@@ -65,7 +69,7 @@ export default Plugin.define({
           title: "Open Git control panel",
           group: "Git",
           palette: true,
-          slash: { name: "git", aliases: ["git-control"] },
+          slash: { name: GIT_SLASH_NAME, aliases: [...GIT_SLASH_ALIASES] },
           run: () => void panel(),
         },
       ],

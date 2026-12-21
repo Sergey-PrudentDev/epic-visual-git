@@ -100,6 +100,7 @@ const tuiCtx = {
         merging: false,
       }),
       events: { on: () => () => { eventUnsubscribes += 1 } },
+      ping: async () => ({ ok: true }),
     }),
   },
   location: { directory: workDir },

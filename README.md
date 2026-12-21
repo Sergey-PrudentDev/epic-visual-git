@@ -8,34 +8,37 @@ commit, merge, and push from a dialog-driven GUI in the OpenCode TUI, and from a
 ## Install — one command
 
 ```bash
-opencode plugin add epic-visual-git
+npx -y epic-visual-git install
 ```
 
-That single command installs the package **and** registers it in your global config, which is what activates the
-plugin for both the server and the desktop GUI part (the GUI bundle is served to desktop windows from the active
-plugin). No hand-editing of `opencode.json`/`opencode.jsonc` is needed. Reload or restart OpenCode afterwards
-(desktop: `Ctrl+R` or relaunch), then confirm with:
+(`opencode plugin add epic-visual-git` is the equivalent upstream route; `install` does the same registration with
+extra safety rails.) What it does:
+
+1. **Installs the package into npm global** (skipped when the right version is already there), then
+2. **Registers the npm-name form** (`"plugins": ["epic-visual-git"]`) in your global `opencode.json`/`opencode.jsonc`
+   — the route that activates the server, TUI **and** Desktop GUI parts. The edit is surgical: a timestamped backup
+   sits next to the file, the diff is printed, insertion is JSONC-aware and anchors after the last complete
+   key-value pair (a trailing comment stays attached to the pair it trailed instead of drifting after the inserted
+   block), and the only entries removed are double-load traps (entries pointing into the auto-discovered folder).
+   Unrelated entries are never touched.
+3. Prints the exact reload procedure — see below.
+
+Then **quit OpenCode Desktop completely and relaunch it** (the server is a child process of the app; reloading the
+model or a session reloads no plugins, and a service that was already running when you installed may never pick the
+plugin up at all), and confirm with:
 
 ```bash
 npx epic-visual-git doctor
 ```
 
-`doctor` prints where the package lives, which dependencies resolved, the OpenCode version it sees next to the
-bundled SDK, and — read from the OpenCode server log — **how many times the plugin loaded**. The load count must be
-**1**. See [doctor](#doctor) below.
+`doctor` no longer trusts the filesystem or log line counts: it probes the **live** server for the RPC contract and
+asks each host surface whether it registered. See [doctor](#doctor) below.
 
 ## OpenCode Desktop without the CLI on PATH
 
-OpenCode Desktop ships its CLI **outside** `PATH`. Either use the one-command installer:
-
-```bash
-npx epic-visual-git install
-```
-
-which copies the package into `~/.config/opencode/plugins/epic-visual-git`, runs `npm install --omit=dev` inside it,
-verifies every dependency and the GUI bundle, and makes sure your config carries **no duplicate registration**
-(the `plugins` folder is auto-discovered, so an entry pointing back into it would load the plugin twice). Zero
-hand-editing. Or call the bundled CLI directly at its real location:
+OpenCode Desktop ships its CLI **outside** `PATH`; `install` and `doctor` resolve it themselves (Windows:
+`%LOCALAPPDATA%\Programs\ai.opencode.desktop\resources\opencode-cli.exe`, macOS: inside the app bundle). If you want
+to call it directly:
 
 - **Windows** (PowerShell):
   `& "$env:LOCALAPPDATA\Programs\ai.opencode.desktop\resources\opencode-cli.exe" plugin add epic-visual-git`
@@ -52,16 +55,20 @@ hand-editing. Or call the bundled CLI directly at its real location:
 ## Load it exactly once (important)
 
 OpenCode activates a plugin in two ways: by **auto-discovering** `~/.config/opencode/plugins/`, and by **`plugins`
-entries** in the global config. Pointing an entry back at a folder inside the auto-discovered directory activates
-it **twice** — two `loading plugin` lines in the server log, two `setup()` calls. That is a known trap:
+entries** in the global config. The supported route is the config entry. A copy in the auto-discovered folder is a
+legacy route: the server/TUI parts load, the Desktop GUI is **not** guaranteed, and a folder copy **plus** a config
+entry loads the plugin **twice** — two `setup()` calls, two registrations per host surface:
 
-- never add a `plugins` entry that points into `~/.config/opencode/plugins/`
-- `npx epic-visual-git install` removes such entries for you, and `doctor` fails loudly if the load count is not 1
-- the plugin itself is defensive too: a second concurrent `setup()` is a no-op (proven by `npm test`)
+- never add a `plugins` entry that points into `~/.config/opencode/plugins/` (an entry pointing at the npm package
+  is the normal shape and is kept)
+- `npx epic-visual-git install` strips trap entries for you, and `doctor` **fails** on any folder-copy + entry
+  combination
+- the plugin itself is per-slot: every activation owns its own RPC contract and UI slots, and disposing one
+  activation never touches another's (proven by `npm test`)
 
 ## From source — contributors only
 
-The folder-copy route is **only** for people working on the plugin itself; regular installs use the command above.
+The folder route is **only** for people working on the plugin itself; regular installs use the command above.
 Clone the repo, install, build:
 
 ```bash
@@ -69,13 +76,13 @@ git clone https://github.com/Sergey-PrudentDev/epic-visual-git.git
 cd epic-visual-git
 npm install
 npm run build   # vite build -> dist/gui-experimental.cjs (the desktop GUI bundle)
-npm test        # idempotency + RPC suite
+npm test        # per-slot ownership + GUI harness + doctor liveness suites
 ```
 
 To try your checkout against your own OpenCode, place the folder under `~/.config/opencode/plugins/` (any folder
-name); auto-discovery picks it up for every project — **without** a `plugins` config entry. Source edits hot-reload
-through the plugin watcher; after changing `src/gui.tsx` rebuild `dist/` (`vite build --watch` reloads the GUI
-live).
+name) — but remember it is the legacy route: source edits hot-reload through the plugin watcher, and after changing
+`src/gui.tsx` rebuild `dist/` (`vite build --watch` reloads the GUI live). A checkout in the plugins folder plus a
+config entry double-loads; keep exactly one of the two.
 
 ## doctor
 
@@ -83,15 +90,23 @@ live).
 npx epic-visual-git doctor [--home <config-dir>]
 ```
 
-Answers, in one screen, the question "is it installed, and did it load?":
+Answers, in one screen, the question "is it installed **and live**?" — and never prints `OK` while `/git` is
+unregistered:
 
-- **package** — version and path of the installed copy, and which route activated it (auto-discovery, config entry, npm global)
-- **deps** — resolved versions of `@opencode/plugin`, `solid-js`, `@opentui/core`, `@opentui/solid`
-- **gui bundle** — `dist/gui-experimental.cjs` present, with size
-- **opencode / sdk match** — the OpenCode version detected on this machine next to the bundled SDK version, with a loud warning on a major/minor mismatch
-- **load count** — `loading plugin` lines for this plugin in the latest server run, parsed from the OpenCode log
-  (`~/.local/share/opencode/log/opencode.log`); **1** is healthy, more is a double-load failure with the exact fix
-- **verdict** — `OK`, `OK with warnings`, or `FAIL` (exit code 1)
+- **package / deps / gui bundle / sdk match** — version and path of the installed copy and its route, resolved
+  dependency versions, the GUI bundle size, and the OpenCode version next to the bundled SDK
+- **service** — the running background service: pid, process name, listening port, start time
+- **live probe** — the `git-control` RPC contract queried on the **live** server through the bundled CLI
+  (registered / missing / no service). Filesystem state alone proves nothing
+- **gui surface / tui surface** — liveness beacons: the GUI part pings the server when it registers in a Desktop
+  host, the TUI part when it registers in a terminal. "GUI registered in Desktop" and "slash `/git` available" are
+  answered from these, not from log line counts. If Desktop is running but no GUI beacon arrived, that is a **FAIL**
+  with the exact fix (full quit + relaunch)
+- **service age** — a service that started **before** the installed plugin files and never reloaded since is a hard
+  **FAIL**: it cannot have loaded the plugin (the classic "I installed it but /git never appeared" case)
+- **double-load / trap entries** — folder copy + config entry, or an entry pointing into the plugins folder: **FAIL**
+- **verdict** — `OK`, `OK with warnings`, or `FAIL` (exit code 1), plus the reliable reload procedure when anything
+  load-related failed
 
 ## Use as an RPC from other plugins or clients
 
