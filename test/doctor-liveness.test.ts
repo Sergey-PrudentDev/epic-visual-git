@@ -8,11 +8,11 @@
 // the diff printer, and the doctor subprocess verdict on an empty home.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path, { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { classifyProbe, insertTopLevelKey, lineDiff } from "../bin/cli.mjs";
+import { classifyProbe, insertTopLevelKey, lineDiff, parseLoadLines } from "../bin/cli.mjs";
 
 // ------------------------------------------------------- probe classifier ----
 assert.equal(
@@ -28,6 +28,30 @@ assert.equal(
 );
 assert.equal(classifyProbe("Error: connect ECONNREFUSED 127.0.0.1:4096"), "no-service", "connection refused = no service");
 assert.equal(classifyProbe("something unexpected"), "unknown", "unclassified stays unclassified (never green)");
+
+// ------------------------------------------------- server load-line parsing ----
+// OpenCode logs the plugin id QUOTED for path ids but UNQUOTED for package-name
+// routes (id=epic-visual-git). The old quoted-only regex matched nothing on the
+// supported npm-config route: lastStamp stayed null and the "service predates
+// the install" age check failed a healthy install (reproduced by the other
+// agent while the same doctor run reported the contract REGISTERED). Both
+// formats must parse; foreign ids and other messages must not.
+{
+  const text = [
+    'timestamp=2026-12-21T18:00:01.000Z level=INFO run=a1 msg="loading plugin" id=epic-visual-git',
+    'timestamp=2026-12-21T18:00:01.100Z level=INFO run=a1 msg="loading plugin" id="C:\\Users\\x\\.config\\opencode\\plugins\\opencode-git-control"',
+    'timestamp=2026-12-21T18:00:02.000Z level=INFO run=a1 msg="loading plugin" id=some-other-plugin',
+    'timestamp=2026-12-21T18:00:03.000Z level=INFO run=a1 msg="loading plugin done" id=epic-visual-git',
+    'timestamp=2026-12-21T18:00:04.000Z level=INFO run=a1 msg="something else" id=epic-visual-git',
+    'timestamp=2026-12-21T18:00:05.000Z level=INFO run=a1 msg="loading plugin" id=opencode-git-control',
+  ].join("\n");
+  const stamps = parseLoadLines(text);
+  assert.equal(stamps.length, 3, "unquoted package-name id, quoted path id, and folder-name alias all parse; foreign ids and other msgs ignored");
+  assert.equal(stamps[0], Date.parse("2026-12-21T18:00:01.000Z"), "unquoted id line is the first stamp (the regression case)");
+  assert.equal(stamps[1], Date.parse("2026-12-21T18:00:01.100Z"));
+  assert.equal(stamps[2], Date.parse("2026-12-21T18:00:05.000Z"));
+  assert.deepEqual(parseLoadLines(""), [], "empty log yields no stamps");
+}
 
 // ------------------------------------------------- JSONC insertion safety ----
 const stripComments = (raw: string) => {
@@ -115,6 +139,19 @@ const asJson = (raw: string) => JSON.parse(stripComments(raw));
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const home = mkdtempSync(join(tmpdir(), "gitc-doctor-"));
   writeFileSync(join(home, "opencode.json"), '{"model": "x"}');
+  // A server-log fixture so the run exercises the FULL load-report path
+  // (stamp parsing incl. the unquoted package-name id, burst grouping, and the
+  // failed-load scan). With no log file serverLoadReport returns early and a
+  // runtime error inside that path would slip through unnoticed.
+  const logDir = join(home, ".local", "share", "opencode", "log");
+  mkdirSync(logDir, { recursive: true });
+  writeFileSync(
+    join(logDir, "opencode.log"),
+    [
+      'timestamp=2026-12-21T18:00:01.000Z level=INFO run=deadbeef msg="loading plugin" id=epic-visual-git',
+      'timestamp=2026-12-21T18:00:05.000Z level=INFO run=deadbeef msg="service ready"',
+    ].join("\n"),
+  );
   const r = spawnSync(process.execPath, [join(repoRoot, "bin", "cli.mjs"), "doctor", "--home", home], {
     encoding: "utf8",
     timeout: 120000,
@@ -123,9 +160,10 @@ const asJson = (raw: string) => JSON.parse(stripComments(raw));
   assert.match(r.stdout, /verdict\s*:\s*FAIL/);
   assert.ok(!/reload the model/.test(r.stdout), "never suggests reloading the model");
   assert.match(r.stdout, /Quit OpenCode Desktop/, "prints the reliable reload procedure");
+  assert.match(r.stdout, /server log : 1 startup\/reload bursts/, "the unquoted-id load line was parsed through the full report path");
   // the untouched-model config proves the doctor run wrote nothing
   assert.equal(JSON.parse(readFileSync(join(home, "opencode.json"), "utf8")).model, "x");
   assert.equal(readdirSync(home).filter((f) => f.includes(".bak-")).length, 0, "doctor never writes backups");
 }
 
-console.log("doctor-liveness test: OK — probe classes, comment-anchored JSONC insertion, diff, honest FAIL verdict");
+console.log("doctor-liveness test: OK — probe classes, load-line parsing (quoted + unquoted ids), comment-anchored JSONC insertion, diff, honest FAIL verdict");

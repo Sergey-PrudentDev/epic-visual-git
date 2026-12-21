@@ -577,6 +577,25 @@ function readPingLedger() {
   }
 }
 
+// Scans log text for "loading plugin" lines about this plugin and returns the
+// parse timestamps. OpenCode QUOTES the id for path ids but logs it UNQUOTED
+// for package-name routes (id=epic-visual-git) — the old quoted-only regex
+// matched nothing on the supported npm-config route, leaving lastStamp null
+// and making the age check fail a perfectly healthy install. Accept both.
+// Exported pure function so tests can pin both log formats without a server.
+export function parseLoadLines(text) {
+  const stamps = [];
+  const re = /timestamp=(\d{4}-\d{2}-\d{2}T[\d:.]+Z)[^\n]*?msg="loading plugin"[^\n]*?id=(?:"([^"]*)"|(\S+))/g;
+  let m;
+  while ((m = re.exec(text))) {
+    const id = m[2] !== undefined ? m[2] : m[3];
+    if (!MATCH.test(id)) continue;
+    const t = Date.parse(m[1]);
+    if (!Number.isNaN(t)) stamps.push(t);
+  }
+  return stamps;
+}
+
 // The server re-logs "loading plugin" on every watcher reload inside the same
 // run id, so a raw line count over the log tail is meaningless; grouping the
 // lines into bursts (consecutive lines <=50ms apart) reports the latest
@@ -596,14 +615,7 @@ function serverLoadReport() {
   fs.readSync(fd, buf, 0, buf.length, start);
   fs.closeSync(fd);
   const text = buf.toString("utf8");
-  const stamps = [];
-  const re = /timestamp=(\d{4}-\d{2}-\d{2}T[\d:.]+Z)[^\n]*?msg="loading plugin"[^\n]*?id="([^"]*)"/g;
-  let m;
-  while ((m = re.exec(text))) {
-    if (!MATCH.test(m[2])) continue;
-    const t = Date.parse(m[1]);
-    if (!Number.isNaN(t)) stamps.push(t);
-  }
+  const stamps = parseLoadLines(text);
   const bursts = [];
   for (const s of stamps) {
     const last = bursts[bursts.length - 1];
@@ -615,12 +627,13 @@ function serverLoadReport() {
   let failedLoads = 0;
   let lastFailure = "";
   const failRe = /timestamp=(\d{4}-\d{2}-\d{2}T[\d:.]+Z)[^\n]*?message="failed to load plugin"[^\n]*?plugin\.id=(\S+)[^\n]*?cause="([^"]*)"/g;
-  while ((m = failRe.exec(text))) {
-    if (!/prudentdev\.git-control/.test(m[2])) continue;
-    const t = Date.parse(m[1]);
+  let fm;
+  while ((fm = failRe.exec(text))) {
+    if (!/prudentdev\.git-control/.test(fm[2])) continue;
+    const t = Date.parse(fm[1]);
     if (!Number.isNaN(t) && t < since) continue;
     failedLoads += 1;
-    lastFailure = m[3];
+    lastFailure = fm[3];
   }
   return {
     status: "ok",
@@ -860,16 +873,26 @@ function cmdDoctor() {
   // Age check: a service that started before the plugin landed can only have
   // the plugin if the watcher reloaded AFTER the install. No reload since then
   // = it never loaded it (the "service predates the install" failure mode).
+  // BUT a successful live probe (contract REGISTERED) is direct proof of load
+  // and OVERRIDES log parsing: log line formats drift (the server logs the id
+  // unquoted for package-name routes), the live RPC answer does not drift.
   if (primary) {
     const serviceStart = svc?.startedAt || logRunStart();
     const pluginMtime = pluginMtimeAt(primary);
+    const probeProvesLoad = probe.status === "registered";
     const reloadedSince = loads.lastStamp !== null && pluginMtime > 0 && loads.lastStamp >= pluginMtime;
     if (serviceStart && pluginMtime && serviceStart < pluginMtime && !reloadedSince) {
-      fails.push(
-        `the running service (started ${fmtTs(serviceStart)}) predates the installed plugin files ` +
-          `(${fmtTs(pluginMtime)}) and nothing reloaded since — it cannot have loaded the plugin; ` +
-          `fully quit OpenCode Desktop and relaunch it, then re-run doctor`,
-      );
+      if (probeProvesLoad) {
+        console.log("  service age: service predates the plugin files, but the live probe shows the contract");
+        console.log("               REGISTERED — probe beats log parsing; the watcher reloaded it (a missed log");
+        console.log("               line format can no longer fail a healthy install)");
+      } else {
+        fails.push(
+          `the running service (started ${fmtTs(serviceStart)}) predates the installed plugin files ` +
+            `(${fmtTs(pluginMtime)}) and nothing reloaded since — it cannot have loaded the plugin; ` +
+            `fully quit OpenCode Desktop and relaunch it, then re-run doctor`,
+        );
+      }
     } else if (serviceStart && pluginMtime && serviceStart >= pluginMtime) {
       console.log(`  service age: started after the plugin landed — startup load applies`);
     }
