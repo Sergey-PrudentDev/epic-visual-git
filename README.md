@@ -5,6 +5,15 @@ commit, merge, and push from a dialog-driven GUI in the OpenCode TUI, and from a
 
 > Made by [PrudentDev](https://PrudentDev.com) — expert software engineering.
 
+> **Host compatibility (0.6.x)**: the Desktop Git panel is now a Psychoscript plugin
+> (`gui/plugin.toml` + a zero-build `gui/init.js`) and requires **OpenCode Desktop 2.6+** (Rune).
+> On Desktop 2.5.x stay on **0.5.x**: 2.6 dropped the legacy GUI bundle 2.5 reads, and 2.5 cannot
+> load a manifest. The server and TUI parts work on either host generation. The first 0.6.0 panel
+> covers status, ahead/behind, fetch/pull/push with strategy, per-file and bulk stage/unstage,
+> commit with auto-stage, the merge banner with abort, initialize, and the folder/terminal
+> hand-offs; the diff view, history with revert/apply, the pull-request button, the branch picker
+> and subfolder repository search follow in the next 0.6.x releases.
+
 ## Install — one command
 
 ```bash

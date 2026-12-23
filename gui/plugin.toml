@@ -1,0 +1,20 @@
+# Epic Visual Git — Psychoscript GUI plugin manifest (OpenCode Desktop 2.6+, contract 1.21).
+#
+# The server half (src/index.ts, RPC contract "git-control") does every git
+# operation; this manifest describes the Desktop window half (gui/init.js), which
+# renders the panel and talks to the contract through server.RpcAsync.
+#
+# 2.5.x Desktop reads the legacy Electron bundle at this package's
+# "./gui-experimental" export and cannot load a manifest; 0.6.x therefore
+# requires OpenCode Desktop 2.6+ (Rune). Stay on 0.5.x for 2.5.x hosts.
+
+id = "epic-visual-git"
+name = "Epic Visual Git"
+version = "0.6.0"
+contract = "1.21"
+description = "Interactive Git control panel: branches, fetch, pull, stage, commit, merge, push, one-tap pull requests and a terminal hand-off, in the session's side region."
+entry = "init.js"
+capabilities = ["server-write"]
+authors = ["PrudentDev <https://PrudentDev.com>"]
+homepage = "https://PrudentDev.com"
+license = "MIT"

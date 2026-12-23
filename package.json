@@ -1,6 +1,6 @@
 {
   "name": "epic-visual-git",
-  "version": "0.5.16",
+  "version": "0.6.0",
   "type": "module",
   "description": "Epic Visual Git — an interactive Git control panel for OpenCode: branches, fetch, pull, stage, commit, merge, push, one-tap pull requests in your browser, colored diffs, and commit-level undo/apply from the OpenCode Desktop panel or the TUI. Made with love by PrudentDev.",
   "keywords": [
@@ -27,7 +27,7 @@
     ".": "./src/index.ts",
     "./tui": "./src/tui.tsx",
     "./rpc": "./src/rpc.ts",
-    "./gui-experimental": "./dist/gui-experimental.cjs"
+    "./gui-experimental": "./gui/plugin.toml"
   },
   "bin": {
     "epic-visual-git": "bin/cli.mjs"
@@ -35,6 +35,7 @@
   "files": [
     "src",
     "dist",
+    "gui",
     "bin",
     "test",
     "README.md",
