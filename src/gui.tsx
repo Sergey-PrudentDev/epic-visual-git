@@ -452,19 +452,27 @@ export default Plugin.define({
 
       const firstLine = (text: string) => String(text ?? "").split(/\r?\n/).find(Boolean) ?? ""
 
-      // Never blank the panel on a transient failure: keep showing the last good
-      // state and report the error, instead of collapsing to an empty fallback.
+      // Refresh results are stamped: a response is discarded when a newer
+      // refresh has started since it was requested (a newer refresh means the
+      // panel's root moved underneath it). Without this, a slow answer for the
+      // OLD folder lands after a Select re-root and overwrites the new root's
+      // state — and, critically, trips the "override vanished" auto-clear with
+      // a stale not-a-repo answer, deleting the user's selection.
+      let refreshSeq = 0
       async function refresh() {
+        const seq = ++refreshSeq
         const directory = dir()
         try {
           // status answers for every folder (isRepo:false outside a repo), so it
           // loads first — otherwise branches/log rejecting with not_repo would
           // fail the whole refresh and hide the panel's real state.
           const s = (await rpc().status({ directory })) as StatusOut
+          if (seq !== refreshSeq) return
           setStatus(s)
-          if (!s.isRepo && repoRoot()) {
-            // the overridden repository vanished — fall back to the workspace
-            // and drop the server-side selection so it cannot resurrect
+          if (!s.isRepo && repoRoot() && directory === repoRoot()) {
+            // the overridden repository ITSELF answered not-a-repo — it truly
+            // vanished: fall back to the workspace and drop the server-side
+            // selection so it cannot resurrect
             setRepoRoot(null)
             void rpc().repoClear({ sessionID: props.sessionID() }).catch(() => {})
             return
@@ -478,9 +486,11 @@ export default Plugin.define({
             rpc().branches({ directory }) as Promise<BranchesOut>,
             rpc().log({ directory, limit: 15 }) as Promise<LogOut>,
           ])
+          if (seq !== refreshSeq) return
           setBranches(b)
           setLog(l.commits)
         } catch (error) {
+          if (seq !== refreshSeq) return
           setNote(`git-control: ${String((error as Error)?.message ?? error)}`)
         }
       }
@@ -498,12 +508,17 @@ export default Plugin.define({
       // writes); every panel instance adopts it, so the choice survives reloads,
       // remounts, closed-then-reopened panels — and activations whose local
       // signal wiring went stale across a watcher reload.
+      let adoptSeq = 0
       async function adoptSelection() {
+        const seq = ++adoptSeq
         try {
           const r = (await rpc().repoSelected({ sessionID: props.sessionID() })) as {
             ok: boolean
             path?: string | null
           }
+          // discard a late answer from a superseded adoption (e.g. one started
+          // before "Back to workspace" cleared the override)
+          if (seq !== adoptSeq) return
           if (r.ok && r.path && r.path !== repoRoot()) setRepoRoot(r.path)
         } catch {
           // best effort; the panel keeps whatever it already has
