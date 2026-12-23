@@ -264,6 +264,7 @@ module.exports = plugin.defineWindow((ctx) => {
   // and count land in the record while the panel is still alive. The
   // "mine" tally doubles as proof the hostConsole mirror works at all.
   let consoleErrSig = "";
+  let consoleBlindNoted = false;
   function consoleDump(reason) {
     try {
       if (consoleSvc === undefined) consoleSvc = ctx.GetService("Console");
@@ -286,7 +287,19 @@ module.exports = plugin.defineWindow((ctx) => {
           );
         }
       }
-      diag("console", bad.length, (reason || "?") + " total=" + lines.length + " mine=" + mine);
+      diag("console", bad.length, (reason || "?") + " total=" + lines.length + " mine=" + mine + " writes=" + hostConsoleWrites);
+      // writes>0 with an empty buffer means Lines() cannot see this window's
+      // Log calls (a prod-build gate or buffer scoping), not that nothing
+      // was written; note it once per generation so the diag stays readable
+      if (hostConsoleWrites > 0 && lines.length === 0 && !consoleBlindNoted) {
+        consoleBlindNoted = true;
+        diag(
+          "console-blind",
+          0,
+          (reason || "?") + " writes=" + hostConsoleWrites +
+            " but Lines() empty - prod gate or buffer scoping",
+        );
+      }
       const sig = bad.join("|");
       if (sig !== consoleErrSig) {
         consoleErrSig = sig;
