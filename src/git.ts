@@ -48,6 +48,18 @@ function isUnmerged(file: { index: string; worktree: string }): boolean {
   )
 }
 
+/**
+ * Server-side cap on the status file list. The GUI renders at most
+ * FILE_ROW_CAP (80) rows and "Stage all" acts server-side on every path,
+ * so a pathological repo (tens of thousands of untracked files) never needs
+ * more than this crossing the RPC boundary in one response - an uncapped
+ * list is one of the few payloads big enough to matter inside the host's
+ * 250ms switch-frame budget. Counts and `merging` always cover EVERY file;
+ * only the list itself is sliced, and `filesTotal`/`filesTruncated` tell
+ * the truth about the slice.
+ */
+export const STATUS_FILE_CAP = 2000
+
 export async function readStatus(cwd: string, signal?: AbortSignal): Promise<StatusOut> {
   const run = await git(cwd, ["status", "--porcelain=v1", "--branch", "--untracked-files=normal"], signal)
   if (run.code !== 0) throw new Error(run.stderr.trim() || "git status failed")
@@ -110,7 +122,9 @@ export async function readStatus(cwd: string, signal?: AbortSignal): Promise<Sta
     ahead,
     behind,
     remotes: [...remotes.entries()].map(([name, url]) => ({ name, url })),
-    files,
+    files: files.length > STATUS_FILE_CAP ? files.slice(0, STATUS_FILE_CAP) : files,
+    filesTotal: files.length,
+    filesTruncated: files.length > STATUS_FILE_CAP,
     staged: files.filter((f) => f.index !== "" && f.index !== "?").length,
     unstaged: files.filter((f) => f.worktree !== "" && f.worktree !== "?").length,
     untracked: files.filter((f) => f.index === "?" || f.worktree === "?").length,

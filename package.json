@@ -43,7 +43,7 @@
   ],
   "scripts": {
     "build": "vite build",
-    "test": "tsx test/idempotency.test.ts && tsx test/gui-harness.test.ts && tsx test/combo-placement.test.ts && tsx test/combo-dom.test.ts && tsx test/doctor-liveness.test.ts && tsx test/repo-search.test.ts && tsx test/pr-url.test.ts && tsx test/terminal.test.ts && tsx test/contract-shapes.test.ts",
+    "test": "tsx test/idempotency.test.ts && tsx test/gui-harness.test.ts && tsx test/combo-placement.test.ts && tsx test/combo-dom.test.ts && tsx test/doctor-liveness.test.ts && tsx test/repo-search.test.ts && tsx test/pr-url.test.ts && tsx test/terminal.test.ts && tsx test/contract-shapes.test.ts && tsx test/payload-caps.test.ts",
     "doctor": "node bin/cli.mjs doctor"
   },
   "dependencies": {

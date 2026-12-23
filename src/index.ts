@@ -161,6 +161,8 @@ export default Plugin.define({
             behind: 0,
             remotes: [],
             files: [],
+            filesTotal: 0,
+            filesTruncated: false,
             staged: 0,
             unstaged: 0,
             untracked: 0,
@@ -258,7 +260,11 @@ export default Plugin.define({
 
       log: async (input, context) => {
         const c = context as HandlerContext
-        const limit = Number((input as { limit?: number }).limit ?? 20)
+        // Clamp server-side: the GUI asks for 15, but the boundary must not
+        // trust a caller (or a stale cached closure) into a huge history
+        // payload inside a switch frame.
+        const asked = Number((input as { limit?: number }).limit)
+        const limit = Math.min(100, Math.max(1, Number.isFinite(asked) && asked > 0 ? Math.round(asked) : 20))
         return guard(
           input as AnyInput,
           c,
@@ -344,6 +350,35 @@ export default Plugin.define({
               detail: String(i.detail || "").slice(0, 200),
             }) + "\n",
           )
+        } catch {
+          // never fail the caller over a diagnostic
+        }
+        return { ok: true }
+      },
+
+      // Batched twin of diag: one appendFileSync for the whole batch, same
+      // sanitisation per line, same never-fail contract. Capped at 500 lines
+      // per call so a stuck GUI client cannot turn one RPC into a huge write
+      // inside the host's draw cycle.
+      diagBatch: async (input) => {
+        const i = input as { lines?: { event?: string; ms?: number; detail?: string }[] }
+        const lines = Array.isArray(i.lines) ? i.lines.slice(0, 500) : []
+        const buf: string[] = []
+        for (const l of lines) {
+          const event = String((l && l.event) || "").slice(0, 40)
+          if (!event) continue
+          buf.push(
+            JSON.stringify({
+              at: new Date().toISOString(),
+              event,
+              ms: Math.round(Number(l.ms) || 0),
+              detail: String((l && l.detail) || "").slice(0, 200),
+            }),
+          )
+        }
+        if (!buf.length) return { ok: false }
+        try {
+          appendFileSync(diagPath(), buf.join("\n") + "\n")
         } catch {
           // never fail the caller over a diagnostic
         }

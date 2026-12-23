@@ -20,6 +20,10 @@ export interface StatusOut {
   behind: number
   remotes: { name: string; url: string | null }[]
   files: FileStatus[]
+  /** True size of the change list; `files` may be capped server-side. */
+  filesTotal: number
+  /** True when `files` was capped (the counts below still cover every file). */
+  filesTruncated: boolean
   staged: number
   unstaged: number
   untracked: number
@@ -127,6 +131,7 @@ const obj = (properties: Record<string, unknown>, required: string[] = []) => ({
 })
 
 const FILE_STATUS = obj({ path: str, index: str, worktree: str }, ["path", "index", "worktree"])
+const DIAG_LINE = obj({ event: str, ms: int, detail: str }, ["event"])
 const REMOTE = obj({ name: str, url: strOrNull }, ["name"])
 const BRANCH = obj(
   { name: str, current: bool, ahead: int, behind: int, remote: bool },
@@ -170,12 +175,14 @@ export const GitControl = Rpc.define({
           behind: int,
           remotes: arr(REMOTE),
           files: arr(FILE_STATUS),
+          filesTotal: int,
+          filesTruncated: bool,
           staged: int,
           unstaged: int,
           untracked: int,
           merging: bool,
         },
-        ["isRepo", "ahead", "behind", "remotes", "files", "staged", "unstaged", "untracked", "merging"],
+        ["isRepo", "ahead", "behind", "remotes", "files", "filesTotal", "filesTruncated", "staged", "unstaged", "untracked", "merging"],
       ),
     },
     branches: {
@@ -276,6 +283,17 @@ export const GitControl = Rpc.define({
     // readable trace next to the ping ledger. Never fails the caller.
     diag: {
       input: input({ event: str, ms: int, detail: str }, ["event"]),
+      output: obj({ ok: bool }),
+    },
+    // Batched flight-recorder write: a session-switch burst used to fire one
+    // diag RPC per line (~190 boundary crossings inside a single host frame,
+    // which the host's own perf monitor attributes to plugin:external at
+    // ~285ms - over the Psychoscript VM's 250ms budget). The GUI now queues
+    // non-evidence lines and flushes them here, one RPC per window; evidence
+    // lines (bind, perf-breach, stall) still go out individually so they
+    // survive a kill that lands mid-burst.
+    diagBatch: {
+      input: input({ lines: arr(DIAG_LINE) }, ["lines"]),
       output: obj({ ok: bool }),
     },
     // Subfolder repository discovery (the "Search subfolders…" card). The

@@ -141,12 +141,54 @@ module.exports = plugin.defineWindow((ctx) => {
   // to report itself, so the recorder writes PRE-span lines (span:*-start)
   // that survive the kill: a start with no end names the killed span in the
   // server's diag file. Slow RPC round-trips are recorded here too.
+  //
+  // Wave 3 - batching: lines queue and flush as ONE diagBatch RPC every
+  // ~150ms. A session-switch burst used to fire one RPC per line (the
+  // host's own perf monitor measured ~285ms of plugin:external poll work
+  // and ~950k small allocations in the switch frame - consistent with the
+  // ~190 boundary crossings a burst produced), and those crossings were
+  // part of the load the 250ms watchdog charged the script for. Evidence
+  // lines (bind, perf-breach, stall, console verdicts, hb-gui) still go
+  // out individually - flushing whatever is queued first, to keep order -
+  // so they survive a kill landing mid-burst.
   const DIAG_RPC_MS = 200;
+  const DIAG_IMMEDIATE = {
+    bind: 1,
+    "hb-gui": 1,
+    stall: 1,
+    "perf-breach": 1,
+    "perf-null": 1,
+    "console-bad": 1,
+    "console-blind": 1,
+  };
+  const diagQueue = [];
+  let diagFlushTimer = null;
   const perfNow =
     typeof performance !== "undefined" && performance.now ? () => performance.now() : () => Date.now();
+  function diagFlush() {
+    diagFlushTimer = null;
+    if (!diagQueue.length || disposed) return;
+    const lines = diagQueue.splice(0, diagQueue.length);
+    try {
+      void call("diagBatch", { lines }).catch(() => {});
+    } catch (_) {
+      // a diagnostic must never break the thing it diagnoses
+    }
+  }
   function diag(event, ms, detail) {
     try {
-      void call("diag", { event, ms: Math.round(ms), detail: detail || "" }).catch(() => {});
+      const line = { event, ms: Math.round(ms), detail: detail || "" };
+      if (DIAG_IMMEDIATE[event]) {
+        if (diagQueue.length) diagFlush(); // order first: queued lines go out before this one
+        void call("diag", line).catch(() => {});
+        return;
+      }
+      if (diagQueue.length >= 500) diagQueue.splice(0, 100); // overflow: drop the oldest
+      diagQueue.push(line);
+      if (diagFlushTimer === null && typeof setTimeout === "function") {
+        diagFlushTimer = setTimeout(diagFlush, 150);
+        if (diagFlushTimer && diagFlushTimer.unref) diagFlushTimer.unref();
+      }
     } catch (_) {
       // a diagnostic must never break the thing it diagnoses
     }
@@ -170,6 +212,7 @@ module.exports = plugin.defineWindow((ctx) => {
   let perfSampleAt = 0;
   let perfNullNoted = false;
   let perfLastBreachN = -1;
+  let perfLastSig = "";
   let hostConsoleWrites = 0;
   function hostConsole(msg) {
     try {
@@ -209,18 +252,30 @@ module.exports = plugin.defineWindow((ctx) => {
       const lat = w.latency || {};
       const br = Array.isArray(w.recentBreaches) ? w.recentBreaches : [];
       const maxMs = typeof lat.maxMs === "number" ? lat.maxMs : 0;
-      diag(
-        "perf",
-        maxMs,
-        (reason || "tick") +
-          " obs=" + (w.observed ? 1 : 0) +
-          " cap=" + w.capture +
-          " act=" + ((w.activity && w.activity.kind) || "-") +
-          " max=" + (typeof lat.maxMs === "number" ? lat.maxMs : -1) +
-          " mean=" + (typeof lat.meanMs === "number" ? lat.meanMs : -1) +
-          " breachN=" + br.length +
-          " dom=" + (w.dominantBreachStage || "-"),
-      );
+      // Wave 3: a steady-state tick is noise - the host's numbers only say
+      // something new when a signature flips. Emit on bind, or when the
+      // signature (observed/capture/activity/hot-max/dominant stage) or the
+      // breach count moves; otherwise keep sampling silently so the 2Hz
+      // sampler costs no boundary crossings while idle.
+      const actKind = (w.activity && w.activity.kind) || "-";
+      const sig =
+        (w.observed ? 1 : 0) + "|" + w.capture + "|" + actKind + "|" +
+        (maxMs >= 100 ? "hot" : "calm") + "|" + (w.dominantBreachStage || "-") + "|" + br.length;
+      if (reason === "bind" || sig !== perfLastSig || br.length !== perfLastBreachN) {
+        perfLastSig = sig;
+        diag(
+          "perf",
+          maxMs,
+          (reason || "tick") +
+            " obs=" + (w.observed ? 1 : 0) +
+            " cap=" + w.capture +
+            " act=" + actKind +
+            " max=" + (typeof lat.maxMs === "number" ? lat.maxMs : -1) +
+            " mean=" + (typeof lat.meanMs === "number" ? lat.meanMs : -1) +
+            " breachN=" + br.length +
+            " dom=" + (w.dominantBreachStage || "-"),
+        );
+      }
       if (br.length !== perfLastBreachN) {
         perfLastBreachN = br.length;
         for (const b of br.slice(-4)) {
@@ -391,8 +446,10 @@ module.exports = plugin.defineWindow((ctx) => {
     } finally {
       refreshing = false;
       // The settle is over. The queued loop's version.Fire() right after
-      // this point is the ONE redraw showing bind + status + branches + log
-      // together; fire() was suppressed (bindQuiet) until now.
+      // this point is the ONE redraw showing bind + status (branches and log
+      // arrive ~120ms later by design - wave 3 keeps them off the switch
+      // frame - and fold into this redraw if the status is still slow);
+      // fire() was suppressed (bindQuiet) until now.
       bindQuiet = false;
     }
   }
@@ -437,8 +494,26 @@ module.exports = plugin.defineWindow((ctx) => {
   function sync() {
     ping();
     queueRefresh();
-    void refreshBranches();
-    void refreshLog();
+    // Wave 3: branches and log fill secondary UI - they do not need to share
+    // the bind frame with the host's rebind burst (the frame where the 250ms
+    // watchdog kill lands, and where the host's own monitor measured ~285ms
+    // of plugin:external poll work). The ~120ms delay moves their RPC
+    // round-trips off that frame; fire()'s 50ms coalescer folds both
+    // arrivals into one small redraw, and if the status is still settling,
+    // bindQuiet folds them into the settle's redraw instead.
+    const t =
+      typeof setTimeout === "function"
+        ? setTimeout(() => {
+            if (disposed) return;
+            void refreshBranches();
+            void refreshLog();
+          }, 120)
+        : null;
+    if (t && t.unref) t.unref();
+    if (!t) {
+      void refreshBranches();
+      void refreshLog();
+    }
   }
 
   // Session (re)binding. Render calls this with the routed props (no force);
@@ -461,6 +536,9 @@ module.exports = plugin.defineWindow((ctx) => {
       // Nothing redraws until the settle below fires once: bind + status +
       // branches + log landing back-to-back was three or four full-tree
       // rebuilds in one host frame, each a synchronous span in the VM.
+      // Wave 3 additionally keeps branches/log RPCs off the switch frame
+      // entirely (sync() defers them ~120ms) - the host's own perf monitor
+      // measured ~285ms of plugin:external poll work in that frame.
       bindQuiet = true;
       assign(() => {
         state.sessionId = sessionId;
@@ -1395,6 +1473,7 @@ module.exports = plugin.defineWindow((ctx) => {
     }
     const capped = st.files.length > FILE_ROW_CAP;
     const shown = capped ? st.files.slice(0, FILE_ROW_CAP) : st.files;
+    const total = typeof st.filesTotal === "number" ? st.filesTotal : st.files.length;
     return ui.col({ gap: 4 }, [
       ui.text("Click a file to see its diff — + / − stage or unstage just that file", {
         size: 10,
@@ -1409,9 +1488,11 @@ module.exports = plugin.defineWindow((ctx) => {
           (f) => `${f.index}${f.worktree}|${state.busy}|${state.diffPath === f.path ? "d" : ""}`,
           (f) => fileRow(f, busy),
         ),
-        capped
+        capped || st.filesTruncated
           ? ui.text(
-              `… ${st.files.length - FILE_ROW_CAP} more files not shown — "Stage all" still acts on every one`,
+              `… ${total - shown.length} more files not shown` +
+                (st.filesTruncated ? ` (server list capped at ${st.files.length} of ${total})` : "") +
+                ` — "Stage all" still acts on every one`,
               { size: 11, color: "text-weaker", px: 6, py: 3, wrap: true },
             )
           : null,
@@ -1984,6 +2065,8 @@ module.exports = plugin.defineWindow((ctx) => {
       }
     }),
     ctx.Disposing.Connect(() => {
+      // best effort: push queued diag lines out before the half goes away
+      if (diagQueue.length) diagFlush();
       disposed = true;
       if (heartbeat) clearInterval(heartbeat);
       for (const connection of connections) connection.Disconnect();
