@@ -10,7 +10,7 @@ import path, { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { GIT_SLASH_NAME, GIT_SLASH_ALIASES } from "../src/names.ts";
-import { finderAtTop, finderCrumbs, pathInside, pathParent } from "../src/paths.ts";
+import { finderAtTop, finderCrumbs, pathInside, pathParent, pathSame } from "../src/paths.ts";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const workDir = mkdtempSync(join(tmpdir(), "gitc-gui-"));
@@ -147,6 +147,8 @@ assert.equal(pathParent("/"), null, "posix: / has no parent");
 assert.equal(pathInside("C:\\a\\b", "C:\\A"), true, "inside is case-insensitive (windows semantics)");
 assert.equal(pathInside("C:\\ab", "C:\\a"), false, "a sibling prefix is not inside");
 assert.equal(pathInside("C:\\a", "C:\\a"), false, "a path is not strictly inside itself");
+assert.equal(pathSame("C:\\a\\b", "C:\\A\\B\\"), true, "same folder: case-insensitive, trailing separator ignored");
+assert.equal(pathSame("C:\\a\\b", "C:\\a\\c"), false, "different folders are not the same");
 assert.equal(finderAtTop("C:\\p", "C:\\p"), true, "the project root is the top of the climb");
 assert.equal(finderAtTop("C:\\p\\s", "C:\\p"), false, "inside the project there is room to climb");
 assert.equal(finderAtTop("C:\\", "C:\\p"), true, "outside the project, the drive root is the top");

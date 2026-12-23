@@ -2,7 +2,7 @@ import { createEffect, createMemo, createSignal, ErrorBoundary, For, onCleanup, 
 import { Command, MenuItem, Panel, Plugin, type PanelTab } from "@opencode/plugin/gui"
 import { GitControl } from "./rpc.js"
 import { GIT_SLASH_NAME } from "./names.js"
-import { finderAtTop, finderCrumbs, pathParent } from "./paths.js"
+import { finderAtTop, finderCrumbs, pathParent, pathSame } from "./paths.js"
 import type { BranchesOut, CommitOut, DiffOut, LogOut, OperateOut, RepoSearchOut, RepoSelectOut, ShowOut, StatusOut } from "./rpc.js"
 
 const CREDIT = "Epic Visual Git · PrudentDev · https://PrudentDev.com"
@@ -58,6 +58,7 @@ const CSS = `
 .ggc-chev{flex:none;width:10px;font-size:10px;opacity:.55;text-align:center}
 .ggc-card--off>*:not(.ggc-cardhead){display:none}
 .ggc-card--off{padding-bottom:9px}
+.ggc-sel-tag{display:inline-flex;align-items:center;gap:4px;padding:2px 9px;border-radius:999px;font-size:11.5px;font-weight:600;color:#58a6ff;border:1px solid color-mix(in srgb,#58a6ff 45%,transparent);background:rgba(88,166,255,.12);cursor:default}
 .ggc-card{position:relative;overflow:hidden;border:1px solid color-mix(in srgb,currentColor 14%,transparent);border-radius:12px;padding:11px;display:flex;flex-direction:column;gap:8px;background:linear-gradient(168deg,color-mix(in srgb,currentColor 6%,transparent),transparent 65%),color-mix(in srgb,currentColor 2%,transparent);box-shadow:0 6px 18px -14px rgba(0,0,0,.7)}
 .ggc-card::before{content:"";position:absolute;left:0;right:0;top:0;height:2px;background:linear-gradient(90deg,transparent,#58a6ff,#3fb950,transparent);opacity:.7}
 .ggc-label{display:flex;align-items:center;gap:6px;font-size:10.5px;letter-spacing:.09em;text-transform:uppercase;opacity:.6;font-weight:700}
@@ -323,14 +324,23 @@ export function RepoFinder(props: {
                             <span class="ggc-pill">{hit.depth}</span>
                           </td>
                           <td style={{ "text-align": "right" }}>
-                            <button
-                              class="ggc-btn ggc-mini ggc-btn--primary"
-                              disabled={busy()}
-                              title={`Make this repository the panel root: ${hit.path}`}
-                              onClick={() => void pick(hit.path)}
+                            <Show
+                              when={pathSame(hit.path, props.root())}
+                              fallback={
+                                <button
+                                  class="ggc-btn ggc-mini ggc-btn--primary"
+                                  disabled={busy()}
+                                  title={`Make this repository the panel root: ${hit.path}`}
+                                  onClick={() => void pick(hit.path)}
+                                >
+                                  Select
+                                </button>
+                              }
                             >
-                              Select
-                            </button>
+                              <span class="ggc-sel-tag" title="This is the panel's current root — every action acts on it">
+                                ✓ Selected
+                              </span>
+                            </Show>
                           </td>
                         </tr>
                       )}
@@ -465,6 +475,20 @@ export default Plugin.define({
       const [repoRoot, setRepoRoot] = createSignal<string | null>(null)
       const dir = () => repoRoot() ?? props.dir()
       const [status, setStatus] = createSignal<StatusOut | null>(null)
+      // The directory the current `status` belongs to. The view renders only a
+      // status whose directory is still the panel root, so a stale answer — or a
+      // last-good state kept alive across a re-root — can never masquerade as
+      // the current folder's repository view (the "detached HEAD in a folder
+      // that is not a repo" ghost after Back to workspace).
+      const [statusDir, setStatusDir] = createSignal<string | null>(null)
+      // Render only a status that belongs to the CURRENT root; anything else
+      // falls through to the loading/error fallback until the new root's own
+      // answer arrives.
+      const view = createMemo(() => {
+        const st = status()
+        if (!st || statusDir() !== dir()) return null
+        return st
+      })
       const [branches, setBranches] = createSignal<BranchesOut>({ current: null, local: [], remote: [] })
       const [log, setLog] = createSignal<LogOut["commits"]>([])
       const [note, setNote] = createSignal("")
@@ -567,6 +591,7 @@ export default Plugin.define({
           const s = (await rpc().status({ directory })) as StatusOut
           if (seq !== refreshSeq) return
           setStatus(s)
+          setStatusDir(directory)
           if (!s.isRepo && repoRoot() && directory === repoRoot()) {
             // the overridden repository ITSELF answered not-a-repo — it truly
             // vanished: fall back to the workspace and drop the server-side
@@ -689,6 +714,10 @@ export default Plugin.define({
         setDiffPath(null)
         setExpanded(null)
         setDetail(null)
+        // A new root is a new folder: drop the previous folder's status so the
+        // loading fallback shows until this folder's own answer arrives.
+        setStatus(null)
+        setStatusDir(null)
         void adoptSelection()
         void refresh()
       })
@@ -726,7 +755,7 @@ export default Plugin.define({
         <div class="ggc ggc-root">
           <style>{CSS}</style>
           <Show
-            when={status()}
+            when={view()}
             fallback={
               <div class="ggc">
                 <div class="ggc-note" classList={{ "ggc-bad": !!note() }}>

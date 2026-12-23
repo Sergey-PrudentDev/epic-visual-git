@@ -131,6 +131,8 @@ current root:
   up (stopping at the workspace folder — or at the drive root when the selected
   repository lives outside the workspace), and every crumb jumps straight there.
   Searching a selected repo's parents never re-roots the panel.
+- A hit that **is** the panel's current root shows a blue **✓ Selected** tag
+  instead of a Select button, so the row you already picked is obvious at a glance.
 - Every major card (Sync, Changes, Branch, History, Search subfolders) has a
   clickable header that **collapses it**, and the collapsed state is sticky in
   the browser's localStorage — collapse what you don't use and it stays collapsed
@@ -148,6 +150,9 @@ current root:
   truth): every panel instance adopts it on mount and on updates, so it survives
   closing and reopening the panel and watcher reloads; a vanished override falls back
   to the workspace and drops the entry.
+- The panel renders **only the status that belongs to its current root**: re-rooting
+  (Select / Back to workspace) drops the previous folder's view immediately, so a
+  folder that is not a repository can never show a phantom repository view.
 
 ## Use as an RPC from other plugins or clients
 

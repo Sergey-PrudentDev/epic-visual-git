@@ -22,6 +22,15 @@ export function pathParent(p: string): string | null {
   return head
 }
 
+/** True when two paths denote the same folder (Windows: case-insensitive,
+ *  trailing separators ignored). */
+export function pathSame(a: string, b: string): boolean {
+  const x = strip(a)
+  const y = strip(b)
+  if (!x || !y) return false
+  return x.toLowerCase() === y.toLowerCase()
+}
+
 /** True when child is strictly inside parent. Case-insensitive (Windows). */
 export function pathInside(child: string, parent: string): boolean {
   const c = strip(child).toLowerCase()
