@@ -461,6 +461,11 @@ export default Plugin.define({
     console.log(`[git-control] Git control panel ready in ${ctx.location.directory}`)
 
     return () => {
+      // Every activation owns its heartbeat: watcher reloads re-import this
+      // module, and without clearing here each stale activation's 50ms timer
+      // lives on forever (19 duplicates were recording one 565ms block 19
+      // times at once).
+      clearInterval(serverHeartbeat)
       void registration?.dispose()
     }
   },
