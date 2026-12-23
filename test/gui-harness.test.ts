@@ -10,7 +10,7 @@ import path, { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { GIT_SLASH_NAME, GIT_SLASH_ALIASES } from "../src/names.ts";
-import { finderAtTop, finderCrumbs, pathInside, pathParent, pathSame } from "../src/paths.ts";
+import { finderAtTop, finderCrumbs, finderTop, pathInside, pathParent, pathSame } from "../src/paths.ts";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const workDir = mkdtempSync(join(tmpdir(), "gitc-gui-"));
@@ -151,12 +151,18 @@ assert.equal(pathSame("C:\\a\\b", "C:\\A\\B\\"), true, "same folder: case-insens
 assert.equal(pathSame("C:\\a\\b", "C:\\a\\c"), false, "different folders are not the same");
 assert.equal(finderAtTop("C:\\p", "C:\\p"), true, "the project root is the top of the climb");
 assert.equal(finderAtTop("C:\\p\\s", "C:\\p"), false, "inside the project there is room to climb");
-assert.equal(finderAtTop("C:\\", "C:\\p"), true, "outside the project, the drive root is the top");
-assert.equal(finderAtTop("C:\\x", "C:\\p"), false, "outside the project, mid-drive can still climb");
+assert.equal(finderAtTop("C:\\", "C:\\p"), true, "outside the project, the drive root is its own top");
+assert.equal(finderAtTop("C:\\x", "C:\\p"), true, "outside the project there is NO climbing — the boundary holds");
+assert.equal(finderTop("C:\\p\\s", "C:\\p"), "C:\\p", "inside: the project root is the climb top");
+assert.equal(finderTop("C:\\p", "C:\\p"), "C:\\p", "at the project root: equality counts as inside");
+assert.equal(finderTop("C:\\P\\S\\", "C:\\p"), "C:\\p", "boundary match is case-insensitive and separator-tolerant");
+assert.equal(finderTop("C:\\x", "C:\\p"), "C:\\x", "outside: the root is its own top — the drive is not browsable");
 const cs = finderCrumbs("C:\\p\\s\\r", "C:\\p");
 assert.deepEqual(cs.map((c) => c.label), ["p", "s", "r"], "crumbs run from the project root down to the searched root");
 assert.deepEqual(cs.map((c) => c.path), ["C:\\p", "C:\\p\\s", "C:\\p\\s\\r"], "crumbs carry absolute jump targets");
-assert.deepEqual(finderCrumbs("C:\\", "C:\\p").map((c) => c.label), ["C:"], "a root outside the project starts at the drive crumb");
+assert.deepEqual(finderCrumbs("C:\\", "C:\\p").map((c) => c.label), ["C:"], "an outside root shows only its own crumb");
+assert.deepEqual(finderCrumbs("C:\\p", "C:\\p").map((c) => c.path), ["C:\\p"], "standing AT the project root shows no clickable ancestors above the boundary");
+assert.deepEqual(finderCrumbs("C:\\x\\y", "C:\\p").map((c) => c.path), ["C:\\x\\y"], "an outside root has no clickable drive ancestors");
 
 // (c) the surface beacon fired toward the server
 assert.ok(pings.some((p) => p.surface === "gui"), "GUI part pinged the server (surface beacon)");

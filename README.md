@@ -127,10 +127,12 @@ current root:
 - A `.git` **file** (worktree / submodule pointer) counts as a repository too.
 - Results are **cached for a minute** per root: reopening the card resumes the cached
   session instead of re-walking; **Rescan** forces a fresh walk.
-- The card's breadcrumb climbs **up toward the project root**: `↑` steps one folder
-  up (stopping at the workspace folder — or at the drive root when the selected
-  repository lives outside the workspace), and every crumb jumps straight there.
-  Searching a selected repo's parents never re-roots the panel.
+- The card's breadcrumb climbs **up toward the project root and no further**:
+  `↑` steps one folder up and stops AT the workspace folder — the drive itself
+  is never browsable, and no crumb above the boundary can exist or be clicked.
+  A repository selected from outside the workspace is its own navigation top
+  (only its own crumb shows; searching still descends into its subfolders).
+  Searching a selected repo's parents inside the project never re-roots the panel.
 - A hit that **is** the panel's current root shows a blue **✓ Selected** tag
   instead of a Select button, so the row you already picked is obvious at a glance.
 - Every major card (Sync, Changes, Branch, History, Search subfolders) has a

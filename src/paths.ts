@@ -39,16 +39,30 @@ export function pathInside(child: string, parent: string): boolean {
   return c.startsWith(p + "\\") || c.startsWith(p + "/")
 }
 
-/** True when the searched root is at the top of its upward navigation: the
- *  project root itself, or — when the root sits outside the project — the
- *  drive root. */
-export function finderAtTop(searchRoot: string, projectRoot: string): boolean {
+/** The top of the finder's upward navigation.
+ *
+ *  - inside (or exactly at) the project root: the project root itself — you
+ *    may climb up TO it, never above it;
+ *  - outside the project (an explicitly selected repository that lives
+ *    elsewhere): the searched root itself — it is its own navigation top, so
+ *    climbing toward the drive root is never allowed and the drive can never
+ *    be browsed through the panel. */
+export function finderTop(searchRoot: string, projectRoot: string): string | null {
   const s = strip(searchRoot)
   const p = strip(projectRoot)
-  if (!s || !p) return true
-  if (s.toLowerCase() === p.toLowerCase()) return true
-  if (pathInside(s, p)) return false
-  return pathParent(s) === null
+  if (!s) return null
+  if (!p) return s // no project boundary known: never climb
+  if (pathSame(s, p) || pathInside(s, p)) return p
+  return s
+}
+
+/** True when the searched root is at the top of its upward navigation: the
+ *  project root, or — when the root sits outside the project — the root
+ *  itself (no climbing beyond an explicitly selected outside repository). */
+export function finderAtTop(searchRoot: string, projectRoot: string): boolean {
+  const s = strip(searchRoot)
+  const top = finderTop(searchRoot, projectRoot)
+  return !s || !top || pathSame(s, top)
 }
 
 function crumbLabel(path: string): string {
@@ -61,18 +75,19 @@ function crumbLabel(path: string): string {
 }
 
 /** The breadcrumb chain from the navigation top down to the searched root:
- *  the project root when the searched root lives inside it, otherwise the
- *  drive root. Each crumb carries its absolute path for jumping. */
+ *  the project root when the searched root lives inside it (or IS it), and
+ *  otherwise just the searched root alone — an outside root has no climbable
+ *  ancestors, so no crumb above it can ever be rendered or clicked. Each crumb
+ *  carries its absolute path for jumping. */
 export function finderCrumbs(searchRoot: string, projectRoot: string): { label: string; path: string }[] {
   const s = strip(searchRoot)
-  const p = strip(projectRoot)
-  const top = pathInside(s, p) ? p : null
+  if (!s) return []
+  const top = finderTop(searchRoot, projectRoot)
   const chain: string[] = []
   let cur = s
   for (let guard = 0; guard < 64; guard++) {
-    if (!cur) break
     chain.push(cur)
-    if (top && cur.toLowerCase() === top.toLowerCase()) break
+    if (top && pathSame(cur, top)) break
     const parent = pathParent(cur)
     if (!parent) break
     cur = strip(parent)
