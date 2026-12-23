@@ -181,6 +181,7 @@ export const GitControl = Rpc.define({
     branches: {
       input: input(),
       output: obj({ current: strOrNull, local: arr(BRANCH), remote: arr(BRANCH) }, ["local", "remote"]),
+      errors: ERRORS,
     },
     init: {
       input: input(),

@@ -46,10 +46,9 @@ module.exports = plugin.defineWindow((ctx) => {
     diffLoading: false,
     diffText: "",
     diffError: "",
-    branches: null, // BranchesOut for the header picker
-    log: null, // History commits once loaded
-    logOpen: false,
-    createOpen: false,
+    branches: null, // BranchesOut for the branch card
+    log: null, // History commits (loaded with every status, like the old window)
+    switchSel: "", // branch the Switch/Force buttons act on
     finderRoot: "", // folder being searched ("" follows the panel root)
     finderOut: null, // RepoSearchOut once loaded
     finderBusy: false,
@@ -161,8 +160,9 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   }
 
+  // The old window loaded history together with status; no toggle gates it.
   async function refreshLog() {
-    if (!state.logOpen || disposed) return;
+    if (disposed) return;
     try {
       const l = await call("log", { limit: 15 });
       if (!disposed) mutate(() => { state.log = l && l.commits ? l.commits : []; });
@@ -216,8 +216,7 @@ module.exports = plugin.defineWindow((ctx) => {
         state.diffLoading = false;
         state.branches = null;
         state.log = null;
-        state.logOpen = false;
-        state.createOpen = false;
+        state.switchSel = "";
         state.finderRoot = "";
         state.finderOut = null;
         state.finderBusy = false;
@@ -380,10 +379,7 @@ module.exports = plugin.defineWindow((ctx) => {
       return;
     }
     const out = await run("checkout", { name, create: true, force: false }, () => `Created ${name}`);
-    if (out && out.ok !== false && !disposed) {
-      branchCreateEditor.SetText("");
-      mutate(() => { state.createOpen = false; });
-    }
+    if (out && out.ok !== false && !disposed) branchCreateEditor.SetText("");
   }
 
   // The server's PR refusal says "paste a clone URL in the panel to add one" —
@@ -588,23 +584,33 @@ module.exports = plugin.defineWindow((ctx) => {
 
   // One old-window card: chevron head (collapsible like the Solid cards),
   // uppercase gradient-bar label, optional right-slot controls, bordered body.
+  // `label` is a string (rendered through cardLabel) or a ready node, so the
+  // Changes card can carry its counts inside the label like the old window.
+  // Only the chevron+label region is pressable: head-slot buttons live
+  // OUTSIDE it, so a click on them never doubles as a collapse toggle.
   function card(key, label, headRight, children, onToggle) {
     const closed = !!state.closed[key];
+    const labelNode = typeof label === "string" ? cardLabel(label) : label;
     return ui.col({ gap: 8, border: PALETTE.border, radius: 12, pad: 11 }, [
       ui.row(
-        {
-          gap: 7,
-          align: "center",
-          radius: 4,
-          onPress: () => {
-            const next = !state.closed[key];
-            mutate(() => { state.closed[key] = next; });
-            if (onToggle) onToggle(!next);
-          },
-        },
+        { gap: 7, align: "center" },
         [
-          ui.text(closed ? "▸" : "▾", { size: 10, color: PALETTE.label }),
-          cardLabel(label),
+          ui.row(
+            {
+              gap: 7,
+              align: "center",
+              radius: 4,
+              onPress: () => {
+                const next = !state.closed[key];
+                mutate(() => { state.closed[key] = next; });
+                if (onToggle) onToggle(!next);
+              },
+            },
+            [
+              ui.text(closed ? "▸" : "▾", { size: 10, color: PALETTE.label }),
+              labelNode,
+            ],
+          ),
           ui.col({ grow: 1 }),
           ...(headRight || []),
         ],
@@ -623,40 +629,19 @@ module.exports = plugin.defineWindow((ctx) => {
     const current = state.branches && state.branches.current ? state.branches.current : "";
     return ui.row({ gap: 6, align: "center" }, [
       ui.icon("branch", { size: 14, color: PALETTE.accent }),
-      // The branch picker: the select shows the checked-out branch and a pick
-      // checks another out (the server refuses a dirty switch and says why).
-      ui.select({
-        value: current,
-        placeholder: current
-          ? ""
-          : st && st.isRepo
-            ? st.branch || "detached HEAD"
-            : st
-              ? "Not a repository"
-              : "…",
-        options: state.branches
-          ? state.branches.local.map((b) => ({ value: b.name, label: b.name }))
-          : [],
-        disabled: busy || !st || !st.isRepo,
+      // The old window's header showed the checked-out branch as a tag; the
+      // Branch card below owns switching, forcing, creating and merging.
+      ui.text(current || (st && st.isRepo ? st.branch || "detached HEAD" : st ? "Not a repository" : "…"), {
+        size: 12,
+        weight: "semibold",
+        color: current || (st && st.isRepo) ? PALETTE.accent : "text-weak",
+        truncate: true,
         grow: 1,
-        onChange: (event) => {
-          const name = event.value || "";
-          if (!name || name === current) return;
-          void run("checkout", { name, create: false, force: false }, () => `Switched to ${name}`);
-        },
+        selectable: true,
       }),
       tags.length
         ? ui.text(tags.join(" "), { size: 11, mono: true, tabular: true, color: "text-weak" })
         : null,
-      ui.iconButton({
-        icon: "plus",
-        label: "New branch",
-        help: "Create and switch to a new branch",
-        variant: "ghost",
-        size: "small",
-        disabled: busy || !st || !st.isRepo,
-        onPress: () => mutate(() => { state.createOpen = !state.createOpen; }),
-      }),
       ui.iconButton({
         icon: "refresh",
         label: "Refresh",
@@ -687,23 +672,97 @@ module.exports = plugin.defineWindow((ctx) => {
     ]);
   }
 
-  function createRow(busy) {
-    return ui.row({ gap: 6, align: "center" }, [
-      ui.field({
-        editor: branchCreateEditor,
-        placeholder: "new-branch-name",
-        size: "small",
-        grow: 1,
-      }),
-      ui.button({
-        text: "Create",
-        icon: "plus",
-        variant: "primary",
-        size: "small",
-        disabled: busy,
-        loading: state.busy === "checkout",
-        onPress: () => void doCreateBranch(),
-      }),
+  // Branch card actions: switch (refuses when uncommitted changes would be
+  // overwritten) and force (the old window's danger button, discards them).
+  async function doSwitch(force) {
+    const name = state.switchSel;
+    if (!name) {
+      mutate(() => { state.lastOp = { ok: false, text: "Choose a branch to switch to first" }; });
+      return;
+    }
+    const out = await run(
+      "checkout",
+      { name, create: false, force: !!force },
+      () => (force ? `Force-switched to ${name}` : `Switched to ${name}`),
+    );
+    if (out && out.ok !== false && !disposed) mutate(() => { state.switchSel = ""; });
+  }
+
+  // The old window's Branch card, verbatim in structure: switch row, create
+  // row, merge row, each with its own sub-line naming what it does.
+  function branchCard(st, busy) {
+    const locals = ((state.branches && state.branches.local) || []).map((b) => ({
+      value: b.name,
+      label: b.name,
+    }));
+    const sub = (text) => ui.text(text, { size: 11, color: PALETTE.label, wrap: true });
+    return card("branch", "Branch", null, [
+      sub("Switch to another branch"),
+      ui.row({ gap: 6, align: "center" }, [
+        ui.select({
+          value: state.switchSel,
+          placeholder: "Choose a branch.",
+          options: locals,
+          disabled: busy,
+          grow: 1,
+          onChange: (event) => mutate(() => { state.switchSel = event.value || ""; }),
+        }),
+        ui.button({
+          text: "Switch",
+          size: "small",
+          variant: "outline",
+          disabled: busy || !state.switchSel,
+          loading: state.busy === "checkout",
+          help: "git switch - refuses if your uncommitted changes would be overwritten",
+          onPress: () => void doSwitch(false),
+        }),
+        ui.button({
+          text: "Force",
+          size: "small",
+          variant: "danger",
+          disabled: busy || !state.switchSel,
+          help: "git switch --discard-changes - destroys uncommitted changes",
+          onPress: () => void doSwitch(true),
+        }),
+      ]),
+      sub(`Create a new branch from "${st.branch || "HEAD"}"`),
+      ui.row({ gap: 6, align: "center" }, [
+        ui.field({
+          editor: branchCreateEditor,
+          placeholder: "New branch name.",
+          size: "small",
+          grow: 1,
+        }),
+        ui.button({
+          text: "Create & switch",
+          size: "small",
+          variant: "outline",
+          disabled: busy,
+          loading: state.busy === "checkout",
+          help: "git switch -c - creates the branch and checks it out",
+          onPress: () => void doCreateBranch(),
+        }),
+      ]),
+      sub(`Merge another branch into "${st.branch || "HEAD"}"`),
+      ui.row({ gap: 6, align: "center" }, [
+        ui.select({
+          value: state.mergeTarget,
+          placeholder: "Choose a branch to merge.",
+          options: locals.filter((b) => b.value !== st.branch),
+          disabled: busy,
+          grow: 1,
+          onChange: (event) => mutate(() => { state.mergeTarget = event.value || ""; }),
+        }),
+        ui.button({
+          text: "Merge",
+          size: "small",
+          variant: "outline",
+          disabled: busy || !state.mergeTarget,
+          loading: state.busy === "merge",
+          help: "git merge --no-edit - if files conflict, the merge stays open in this panel for you to resolve",
+          onPress: () => void doMerge(),
+        }),
+      ]),
     ]);
   }
 
@@ -828,48 +887,36 @@ module.exports = plugin.defineWindow((ctx) => {
           : "Add a remote first",
         onPress: () => void doPrLink(),
       }),
-      // Merge another branch into HEAD (the old window's second branch combo):
-      // the select lists every local branch except the current one.
-      ui.select({
-        value: state.mergeTarget,
-        placeholder: "merge…",
-        options: ((state.branches && state.branches.local) || [])
-          .filter((b) => b.name !== st.branch)
-          .map((b) => ({ value: b.name, label: b.name })),
-        disabled: busy,
-        help: `Merge another branch into "${st.branch || "HEAD"}"`,
-        onChange: (event) => mutate(() => { state.mergeTarget = event.value || ""; }),
-      }),
-      ui.button({
-        text: "Merge",
-        size: "small",
-        variant: "outline",
-        disabled: busy || !state.mergeTarget || state.mergeTarget === st.branch,
-        loading: state.busy === "merge",
-        help: "git merge --no-edit - if files conflict, the merge stays open in this panel for you to resolve",
-        onPress: () => void doMerge(),
-      }),
     ]);
   }
 
-  function countsText(st) {
-    return ui.text(
-      `Changes — ${st.staged} staged, ${st.unstaged} modified, ${st.untracked} untracked`,
-      { size: 11, color: PALETTE.label, grow: 1 },
-    );
+  // The old window's Changes card carried its counts inside the uppercase
+  // card label, conflicts appended in red. card() takes that node directly.
+  function changesLabel(st) {
+    const conflicts = st.files.filter(isConflict).length;
+    return ui.row({ gap: 6, align: "center" }, [
+      ui.col({ w: 3, h: 11, fill: PALETTE.accent, radius: 2 }),
+      ui.text(
+        `Changes — ${st.staged} staged, ${st.unstaged} modified, ${st.untracked} untracked`.toUpperCase(),
+        { size: 10, weight: "bold", color: PALETTE.label, truncate: true },
+      ),
+      conflicts > 0
+        ? ui.text(`, ${conflicts} CONFLICTED`, { size: 10, weight: "bold", color: PALETTE.red })
+        : null,
+    ]);
   }
 
-  // The Changes card head's right slot: bulk staging + the history toggle,
-  // exactly where the old window kept them.
-  function changesHeadRight(st, busy) {
+  // The old window's first Changes-card body row: bulk staging buttons.
+  function stageRow(st, busy) {
     const stageable = st.files.filter(canStage).map((f) => f.path);
     const unstagable = st.files.filter(canUnstage).map((f) => f.path);
-    return [
+    if (!stageable.length && !unstagable.length) return null;
+    return ui.row({ gap: 6, align: "center" }, [
       stageable.length
         ? ui.button({
             text: "Stage all",
             size: "small",
-            variant: "ghost",
+            variant: "outline",
             disabled: busy,
             onPress: () => void run("stage", { paths: stageable }, null),
           })
@@ -878,23 +925,12 @@ module.exports = plugin.defineWindow((ctx) => {
         ? ui.button({
             text: "Unstage all",
             size: "small",
-            variant: "ghost",
+            variant: "outline",
             disabled: busy,
             onPress: () => void run("unstage", { paths: unstagable }, null),
           })
         : null,
-      ui.button({
-        text: state.logOpen ? "Hide history" : "History",
-        size: "small",
-        variant: "ghost",
-        disabled: busy,
-        onPress: () => {
-          const open = !state.logOpen;
-          mutate(() => { state.logOpen = open; });
-          if (open) void refreshLog();
-        },
-      }),
-    ];
+    ]);
   }
 
   function fileRow(f, busy) {
@@ -957,25 +993,35 @@ module.exports = plugin.defineWindow((ctx) => {
   const FILE_ROW_CAP = 300;
   function fileList(st, busy) {
     if (!st.files.length) {
-      return ui.text("Working tree clean", { size: 12, color: "text-weaker", py: 6 });
+      // The old window's centered green pill.
+      return ui.row({ gap: 6, align: "center", justify: "center", py: 6 }, [
+        ui.text("✓ working tree clean", { size: 11, color: PALETTE.green }),
+      ]);
     }
     const capped = st.files.length > FILE_ROW_CAP;
     const shown = capped ? st.files.slice(0, FILE_ROW_CAP) : st.files;
-    return ui.col(
-      { gap: 0, scrollY: true, maxH: 320, border: PALETTE.border, radius: 8 },
-      ui.each(
-        shown,
-        (f) => f.path,
-        (f) => `${f.index}${f.worktree}|${state.busy}|${state.diffPath === f.path ? "d" : ""}`,
-        (f) => fileRow(f, busy),
+    return ui.col({ gap: 4 }, [
+      ui.text("Click a file to see its diff — + / − stage or unstage just that file", {
+        size: 10,
+        color: "text-weaker",
+        wrap: true,
+      }),
+      ui.col(
+        { gap: 0, scrollY: true, maxH: 320, border: PALETTE.border, radius: 8 },
+        ui.each(
+          shown,
+          (f) => f.path,
+          (f) => `${f.index}${f.worktree}|${state.busy}|${state.diffPath === f.path ? "d" : ""}`,
+          (f) => fileRow(f, busy),
+        ),
+        capped
+          ? ui.text(
+              `… ${st.files.length - FILE_ROW_CAP} more files not shown — "Stage all" still acts on every one`,
+              { size: 11, color: "text-weaker", px: 6, py: 3, wrap: true },
+            )
+          : null,
       ),
-      capped
-        ? ui.text(
-            `… ${st.files.length - FILE_ROW_CAP} more files not shown — "Stage all" still acts on every one`,
-            { size: 11, color: "text-weaker", px: 6, py: 3, wrap: true },
-          )
-        : null,
-    );
+    ]);
   }
 
   function commitRow(busy, st) {
@@ -1157,7 +1203,7 @@ module.exports = plugin.defineWindow((ctx) => {
       const files = state.showOut.files || [];
       body = files.length
         ? ui.col(
-            { gap: 0, scrollY: true, maxH: 160, border: "border-weak", radius: 6 },
+            { gap: 0, scrollY: true, maxH: 160, border: PALETTE.border, radius: 6 },
             files.map((f) =>
               ui.row({ gap: 6, align: "center", px: 6, py: 2 }, [
                 ui.text(f.status, { mono: true, size: 11, color: "text-weaker", w: 14 }),
@@ -1189,6 +1235,8 @@ module.exports = plugin.defineWindow((ctx) => {
     ]);
   }
 
+  // The History card's body: the commit list itself. The card head owns the
+  // label and the reload button; the log loads with every status refresh.
   function historySection(busy) {
     const rows = [];
     if (!state.log) {
@@ -1201,21 +1249,7 @@ module.exports = plugin.defineWindow((ctx) => {
         if (state.showHash === c.hash) rows.push(historyDetail());
       }
     }
-    return ui.col({ gap: 4 }, [
-      ui.row({ gap: 6, align: "center" }, [
-        cardLabel("history"),
-        ui.col({ grow: 1 }),
-        ui.iconButton({
-          icon: "refresh",
-          label: "Reload history",
-          help: "Reload history",
-          variant: "ghost",
-          size: "small",
-          onPress: () => void refreshLog(),
-        }),
-      ]),
-      ui.col({ gap: 0, scrollY: true, maxH: 220, border: PALETTE.border, radius: 8 }, rows),
-    ]);
+    return ui.col({ gap: 0, scrollY: true, maxH: 280, border: PALETTE.border, radius: 8 }, rows);
   }
 
   // A rooted override (picked from the finder or adopted from the server) is
@@ -1371,7 +1405,6 @@ module.exports = plugin.defineWindow((ctx) => {
     const st = state.status;
     const busy = state.busy !== "";
     const children = [header(st, busy)];
-    if (st && st.isRepo && state.createOpen) children.push(createRow(busy));
     if (st && st.isRepo && state.root && !samePath(state.root, state.directory)) {
       children.push(rootOverrideRow());
     }
@@ -1382,18 +1415,40 @@ module.exports = plugin.defineWindow((ctx) => {
     }
     if (st && !st.isRepo) children.push(card("init", "Repository", null, [initState(busy)]));
     if (st && st.isRepo) {
+      // The old window's card order: Sync, Changes (counts in the label,
+      // bulk staging, file list + diff, commit at the bottom), Branch,
+      // History — every card open by default, chevron-collapsible.
       children.push(
         card("sync", "Sync", null, [syncRow(st, busy), st.remotes.length ? null : remoteRow(busy)]),
       );
       children.push(
-        card("changes", "Changes", changesHeadRight(st, busy), [
-          countsText(st),
+        card("changes", changesLabel(st), null, [
+          stageRow(st, busy),
           fileList(st, busy),
           state.diffPath ? diffSection() : null,
-          state.logOpen ? historySection(busy) : null,
+          ui.divider(),
+          commitRow(busy, st),
         ]),
       );
-      children.push(card("commit", "Commit", null, [commitRow(busy, st)]));
+      children.push(branchCard(st, busy));
+      children.push(
+        card(
+          "history",
+          "History",
+          [
+            ui.iconButton({
+              icon: "refresh",
+              label: "Reload history",
+              help: "Reload history",
+              variant: "ghost",
+              size: "small",
+              disabled: busy,
+              onPress: () => void refreshLog(),
+            }),
+          ],
+          [historySection(busy)],
+        ),
+      );
     }
     children.push(finderCard(busy));
     if (state.lastOp) children.push(opRow());
@@ -1432,7 +1487,7 @@ module.exports = plugin.defineWindow((ctx) => {
       ensure(props.sessionId, props.directory, false);
       return view.Memo(
         "root",
-        `${props.sessionId}|${version.Version()}`,
+        `${props.sessionId}|${version.Version()}|${commitEditor.Version()}|${branchCreateEditor.Version()}|${remoteEditor.Version()}`,
         () => build(),
       );
     },
