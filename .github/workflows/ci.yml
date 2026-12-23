@@ -32,12 +32,22 @@ jobs:
           LISTING=$(tar -tzf "$TARBALL")
           for f in package/bin/cli.mjs package/dist/gui-experimental.cjs package/src/index.ts \
                    package/test/doctor-liveness.test.ts package/test/gui-harness.test.ts package/test/idempotency.test.ts; do
-            echo "$LISTING" | grep -qx "$f" || { echo "FAIL: $f missing from the publishable tarball"; exit 1; }
+            # full-scan grep (no -q): reads the whole listing, so the pipe is
+            # never closed early on the writer's back
+            echo "$LISTING" | grep -x "$f" >/dev/null || { echo "FAIL: $f missing from the publishable tarball"; exit 1; }
           done
           # the unquoted-id regression fixture must be inside what users get,
           # not just in the repo
-          tar -xzOf "$TARBALL" package/test/doctor-liveness.test.ts | grep -q 'id=epic-visual-git' \
-            || { echo "FAIL: unquoted-id fixture not in the shipped test suite"; exit 1; }
+          # Read the member FULLY first, then match with pure shell string
+          # comparison — no `tar | grep -q` pipeline: grep -q exits on the first
+          # match, tar is still writing, dies of SIGPIPE (141), and pipefail
+          # fails the step even though the fixture IS present. That race lost on
+          # the 0.5.8 runner and turned a green tarball red.
+          FIXTURE=$(tar -xzOf "$TARBALL" package/test/doctor-liveness.test.ts)
+          case "$FIXTURE" in
+            *'id=epic-visual-git'*) ;;
+            *) echo "FAIL: unquoted-id fixture not in the shipped test suite"; exit 1 ;;
+          esac
           echo "tarball contents: OK (bin, dist, src, full test suite + unquoted-id fixture ship)"
       - name: Documented install into a clean HOME (JSON config, JSONC fixture, doctor honesty)
         run: |
