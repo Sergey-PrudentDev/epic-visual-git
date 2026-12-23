@@ -249,6 +249,53 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   }
 
+  // Console evidence dump. The debug export (opencode.export.plugins.v1)
+  // counts error/warn lines per plugin but carries NO text: tonight's zip
+  // attributes 35 errors to epic-visual-git, yet this plugin has not one
+  // console.error/warn call in either half - which points at the HOST
+  // writing its own records (kills, boundary rejections) into the plugin
+  // console. Lines() carries the text and the repeat count, so on init,
+  // every bind, and every 30s we mirror the error/warn tail into the diag
+  // file: if the kills are logged there, their exact wording, file:line
+  // and count land in the record while the panel is still alive. The
+  // "mine" tally doubles as proof the hostConsole mirror works at all.
+  let consoleErrSig = "";
+  function consoleDump(reason) {
+    try {
+      if (consoleSvc === undefined) consoleSvc = ctx.GetService("Console");
+      if (!consoleSvc) return;
+      const lines = consoleSvc.Lines();
+      if (!Array.isArray(lines)) return;
+      let mine = 0;
+      const bad = [];
+      for (let i = 0; i < lines.length; i++) {
+        const ln = lines[i];
+        if (!ln) continue;
+        const msg = String(ln.message === null || ln.message === undefined ? "" : ln.message);
+        if (ln.plugin === "epic-visual-git" && msg.indexOf("git:") === 0) mine++;
+        if (ln.level === "error" || ln.level === "warn") {
+          bad.push(
+            ln.level + " x" + (typeof ln.count === "number" ? ln.count : 1) +
+            " [" + (ln.plugin || "?") + "]" +
+            (ln.file ? " @" + ln.file + (typeof ln.line === "number" ? ":" + ln.line : "") : "") +
+            " " + msg.slice(0, 220).replace(/\s+/g, " "),
+          );
+        }
+      }
+      diag("console", bad.length, (reason || "?") + " total=" + lines.length + " mine=" + mine);
+      const sig = bad.join("|");
+      if (sig !== consoleErrSig) {
+        consoleErrSig = sig;
+        const tail = bad.slice(-14);
+        for (let i = 0; i < tail.length; i++) {
+          diag("console-bad", 0, (reason || "?") + " " + tail[i]);
+        }
+      }
+    } catch (_) {
+      // diagnostics must never break the thing they diagnose
+    }
+  }
+
   // Heartbeat: a gap in this 50ms tick names a block in this runtime that
   // COMPLETED before the tick resumed. A VM kill suspends the script outright,
   // so that case shows as silence here plus an orphaned span:*-start line, not
@@ -269,6 +316,10 @@ module.exports = plugin.defineWindow((ctx) => {
           // every 10th tick = 2Hz: the host's own perf numbers ride along with
           // the stall detector, at a quarter of the RPC rate of a render span
           if (++tickCount % 10 === 0 && !disposed) perfSample();
+          // every 600th tick = 30s: the plugin console's error/warn tail, so
+          // host-written records (kill banners, boundary rejections) reach the
+          // diag file even without a session switch to trigger a bind dump
+          if (tickCount % 600 === 0 && !disposed) consoleDump("tick");
         }, 50)
       : null;
   // unref: a test or tooling process importing this module must still be able
@@ -279,6 +330,7 @@ module.exports = plugin.defineWindow((ctx) => {
   // silent stall record can never be mistaken for "no stall" when the
   // heartbeat itself never started.
   diag("hb-gui", 0, heartbeat ? "timer" : "no-timer");
+  consoleDump("init");
 
   // The server is the single source of truth for the panel's rooted
   // repository (the subfolder choice repoSelect writes as a session
@@ -387,6 +439,7 @@ module.exports = plugin.defineWindow((ctx) => {
       // the bind is the moment the host starts the switch draw cycle that the
       // kill lands in: sample the host's perf state right as it begins
       perfSample("bind");
+      consoleDump("bind");
       hostConsole("git: bind " + sessionId);
       // Nothing redraws until the settle below fires once: bind + status +
       // branches + log landing back-to-back was three or four full-tree
