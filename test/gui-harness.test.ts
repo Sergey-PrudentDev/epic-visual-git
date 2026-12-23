@@ -50,6 +50,9 @@ const guiCtx = {
         untracked: 0,
         merging: false,
       }),
+      repoSearch: async () => ({ repos: [], done: true, capped: false, depthReached: 0, elapsedMs: 0, cached: false, ageMs: 0 }),
+      repoSelect: async () => ({ ok: true, path: "", branch: null, message: null }),
+      repoClear: async () => ({ ok: true }),
       events: { on: () => () => {} },
     }),
   },
@@ -112,6 +115,23 @@ const rendered = renderPanel(panels[0].render as (props: unknown) => unknown, {
 });
 assert.ok(rendered.classes.includes("ggc"), "panel root markup rendered");
 assert.match(rendered.text, /Epic Visual Git/, "PrudentDev credit rendered");
+
+// (b2) the subfolder search card renders (directly: the panel's empty state is
+// behind the async status() load, which this synchronous harness never flushes)
+const finderOut = renderPanel(
+  (harness as { RepoFinder: (props: unknown) => unknown }).RepoFinder,
+  {
+    root: () => workDir,
+    sessionID: () => "sesstest",
+    rpc: () => ({
+      repoSearch: async () => ({ repos: [], done: true, capped: false, depthReached: 0, elapsedMs: 0, cached: false, ageMs: 0 }),
+      repoSelect: async () => ({ ok: true, path: "", branch: null, message: null }),
+    }),
+    onPick: () => {},
+  },
+);
+assert.match(finderOut.text, /Search subfolders/, "the subfolder search card renders its title");
+assert.match(finderOut.text, /Looks for \.git folders|Searching…|None found/, "the card shows its idle, searching or result state");
 
 // (c) the surface beacon fired toward the server
 assert.ok(pings.some((p) => p.surface === "gui"), "GUI part pinged the server (surface beacon)");

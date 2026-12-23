@@ -112,6 +112,25 @@ unregistered:
 - **verdict** — `OK`, `OK with warnings`, or `FAIL` (exit code 1), plus the reliable reload procedure when anything
   load-related failed
 
+## Subfolder repository search
+
+When the workspace folder is not itself a repository (or you simply want to act on a
+sibling one), the panel's **Search subfolders…** card finds git repositories under the
+current root:
+
+- The walk runs **server-side, breadth-first, under a ~1 second wall-clock budget** — a
+  huge tree never stalls the panel: when the budget runs out mid-level the remaining
+  frontier is kept, and **Search deeper** resumes exactly where it stopped.
+- Junk trees are pruned (`node_modules`, `dist`, `build`, `target`, …), symlinks are not
+  followed, the depth is capped, and a found repository's own subtree is not descended
+  (open it and search again from there instead).
+- A `.git` **file** (worktree / submodule pointer) counts as a repository too.
+- Results are **cached for a minute** per root: reopening the card resumes the cached
+  session instead of re-walking; **Rescan** forces a fresh walk.
+- **Select** makes that repository the panel root for every action, and — in Desktop —
+  writes a session instruction entry (`prudentdev.git-control.repository`) so the model
+  sees the selected repository in its context. **Back to workspace** clears both.
+
 ## Use as an RPC from other plugins or clients
 
 ```ts

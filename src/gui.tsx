@@ -2,7 +2,7 @@ import { createEffect, createMemo, createSignal, ErrorBoundary, For, onCleanup, 
 import { Command, MenuItem, Panel, Plugin, type PanelTab } from "@opencode/plugin/gui"
 import { GitControl } from "./rpc.js"
 import { GIT_SLASH_NAME } from "./names.js"
-import type { BranchesOut, CommitOut, DiffOut, LogOut, OperateOut, ShowOut, StatusOut } from "./rpc.js"
+import type { BranchesOut, CommitOut, DiffOut, LogOut, OperateOut, RepoSearchOut, RepoSelectOut, ShowOut, StatusOut } from "./rpc.js"
 
 const CREDIT = "Epic Visual Git · PrudentDev · https://PrudentDev.com"
 
@@ -97,7 +97,181 @@ const CSS = `
 .d-meta{opacity:.55;color:#58a6ff}
 .d-ctx{opacity:.75}
 .ggc-credit{opacity:.4;font-size:10.5px;text-align:right}
+.ggc-table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:12px}
+.ggc-table th{font-size:10px;letter-spacing:.08em;text-transform:uppercase;opacity:.55;text-align:left;font-weight:700;padding:2px 6px;border-bottom:1px solid color-mix(in srgb,currentColor 16%,transparent)}
+.ggc-table td{padding:3px 6px;border-bottom:1px solid color-mix(in srgb,currentColor 7%,transparent);overflow:hidden}
+.ggc-rel{font-family:ui-monospace,Consolas,monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ggc-pager{justify-content:center}
 `
+
+// The "Search subfolders…" card: discovers git repositories under a root with
+// a budgeted server-side walk, shows them in a paged table, and lets the user
+// make one the panel's root. Reopening (or changing root) resumes the cached
+// session server-side, so the walk is not repeated inside the TTL.
+const FINDER_PAGE = 10
+
+type FinderRpc = () => {
+  repoSearch: (input: { root: string; resume: boolean }) => Promise<RepoSearchOut>
+  repoSelect: (input: { path: string; sessionID: string }) => Promise<RepoSelectOut>
+}
+
+export function RepoFinder(props: {
+  root: () => string
+  sessionID: () => string
+  rpc: FinderRpc
+  onPick: (path: string) => void
+}) {
+  const [out, setOut] = createSignal<RepoSearchOut | null>(null)
+  const [busy, setBusy] = createSignal(false)
+  const [err, setErr] = createSignal("")
+  const [page, setPage] = createSignal(0)
+
+  async function run(resume: boolean) {
+    setBusy(true)
+    setErr("")
+    try {
+      const r = await props.rpc().repoSearch({ root: props.root(), resume })
+      setOut(r)
+      setPage(0)
+    } catch (e) {
+      setErr(String((e as Error)?.message ?? e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // auto-run on mount and whenever the searched root changes (resume, so a
+  // freshly opened card is served from the server-side cache when fresh)
+  createEffect(() => {
+    props.root()
+    void run(true)
+  })
+
+  const repos = createMemo(() => out()?.repos ?? [])
+  const pages = createMemo(() => Math.max(1, Math.ceil(repos().length / FINDER_PAGE)))
+  const paged = createMemo(() => repos().slice(page() * FINDER_PAGE, page() * FINDER_PAGE + FINDER_PAGE))
+
+  async function pick(path: string) {
+    setBusy(true)
+    setErr("")
+    try {
+      const r = await props.rpc().repoSelect({ path, sessionID: props.sessionID() })
+      if (r.ok) props.onPick(path)
+      else setErr(r.message ?? "select failed")
+    } catch (e) {
+      setErr(String((e as Error)?.message ?? e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div class="ggc-card">
+      <div class="ggc-label">Search subfolders…</div>
+      <Show when={err()}>
+        {(e) => <div class="ggc-note ggc-bad">{e()}</div>}
+      </Show>
+      <Show
+        when={out()}
+        fallback={
+          <div class="ggc-hint">
+            {busy()
+              ? "Searching…"
+              : "Looks for .git folders under this root. A pass searches as deep as it can in ~1 second; “Search deeper” continues where the budget stopped. Results stay cached for a minute."}
+          </div>
+        }
+      >
+        {(o) => (
+          <>
+            <Show
+              when={o().repos.length > 0}
+              fallback={
+                <div class="ggc-row">
+                  <span class="ggc-pill">None found</span>
+                  <span class="ggc-spacer" />
+                  <Show when={!o().done}>
+                    <button class="ggc-btn ggc-mini" disabled={busy()} onClick={() => void run(true)}>
+                      Search deeper
+                    </button>
+                  </Show>
+                  <button class="ggc-btn ggc-mini" disabled={busy()} onClick={() => void run(false)}>
+                    Rescan
+                  </button>
+                </div>
+              }
+            >
+              <>
+                <div class="ggc-hint">
+                  {o().repos.length} repositor{o().repos.length === 1 ? "y" : "ies"} · {o().elapsedMs}ms · depth {o().depthReached}
+                  <Show when={o().cached}> · cached {Math.max(0, Math.round(o().ageMs / 1000))}s ago</Show>
+                  <Show when={o().capped}> · capped at 500</Show>
+                </div>
+                <table class="ggc-table">
+                  <thead>
+                    <tr>
+                      <th>Repository</th>
+                      <th style={{ width: "44px" }}>Depth</th>
+                      <th style={{ width: "66px" }} />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <For each={paged()}>
+                      {(hit) => (
+                        <tr>
+                          <td class="ggc-rel" title={hit.path}>
+                            {hit.rel}
+                          </td>
+                          <td>
+                            <span class="ggc-pill">{hit.depth}</span>
+                          </td>
+                          <td style={{ "text-align": "right" }}>
+                            <button
+                              class="ggc-btn ggc-mini ggc-btn--primary"
+                              disabled={busy()}
+                              title={`Make this repository the panel root: ${hit.path}`}
+                              onClick={() => void pick(hit.path)}
+                            >
+                              Select
+                            </button>
+                          </td>
+                        </tr>
+                      )}
+                    </For>
+                  </tbody>
+                </table>
+                <Show when={pages() > 1}>
+                  <div class="ggc-row ggc-pager">
+                    <button class="ggc-btn ggc-mini" disabled={page() === 0} onClick={() => setPage(page() - 1)}>
+                      ‹
+                    </button>
+                    <span class="ggc-sub">
+                      {page() + 1} / {pages()}
+                    </span>
+                    <button class="ggc-btn ggc-mini" disabled={page() >= pages() - 1} onClick={() => setPage(page() + 1)}>
+                      ›
+                    </button>
+                  </div>
+                </Show>
+                <div class="ggc-row">
+                  <Show when={!o().done}>
+                    <button class="ggc-btn ggc-mini" disabled={busy()} title="Continue the walk from where the last ~1s pass stopped" onClick={() => void run(true)}>
+                      Search deeper
+                    </button>
+                  </Show>
+                  <Show when={o().done}>
+                    <button class="ggc-btn ggc-mini" disabled={busy()} title="Discard the cached session and walk again from scratch" onClick={() => void run(false)}>
+                      Rescan
+                    </button>
+                  </Show>
+                </div>
+              </>
+            </Show>
+          </>
+        )}
+      </Show>
+    </div>
+  )
+}
 
 export default Plugin.define({
   i18n: {
@@ -147,7 +321,7 @@ export default Plugin.define({
             </div>
           )}
         >
-          <GitView dir={() => props.session.directory} />
+          <GitView dir={() => props.session.directory} sessionID={() => props.session.id} />
         </ErrorBoundary>
       ),
     })
@@ -187,7 +361,11 @@ export default Plugin.define({
       },
     )
 
-    function GitView(props: { dir: () => string }) {
+    function GitView(props: { dir: () => string; sessionID: () => string }) {
+      // Panel root override: the repository the user picked through
+      // "Search subfolders…". null = the workspace folder itself.
+      const [repoRoot, setRepoRoot] = createSignal<string | null>(null)
+      const dir = () => repoRoot() ?? props.dir()
       const [status, setStatus] = createSignal<StatusOut | null>(null)
       const [branches, setBranches] = createSignal<BranchesOut>({ current: null, local: [], remote: [] })
       const [log, setLog] = createSignal<LogOut["commits"]>([])
@@ -221,7 +399,7 @@ export default Plugin.define({
         setDiffBusy(true)
         setDiffOut("")
         try {
-          const d = (await rpc().diff({ directory: props.dir(), path, ...(hash ? { hash } : {}) })) as DiffOut
+          const d = (await rpc().diff({ directory: dir(), path, ...(hash ? { hash } : {}) })) as DiffOut
           setDiffOut(d.output || "(no textual diff — binary or mode-only change)")
         } catch (error) {
           setDiffOut(String((error as Error)?.message ?? error))
@@ -260,7 +438,7 @@ export default Plugin.define({
         setArmed("")
         setDetailBusy(true)
         try {
-          setDetail((await rpc().show({ directory: props.dir(), hash })) as ShowOut)
+          setDetail((await rpc().show({ directory: dir(), hash })) as ShowOut)
         } catch (error) {
           setNote(`Commit ${hash}: ${String((error as Error)?.message ?? error)}`)
           setExpanded(null)
@@ -277,13 +455,18 @@ export default Plugin.define({
       // Never blank the panel on a transient failure: keep showing the last good
       // state and report the error, instead of collapsing to an empty fallback.
       async function refresh() {
-        const directory = props.dir()
+        const directory = dir()
         try {
           // status answers for every folder (isRepo:false outside a repo), so it
           // loads first — otherwise branches/log rejecting with not_repo would
           // fail the whole refresh and hide the panel's real state.
           const s = (await rpc().status({ directory })) as StatusOut
           setStatus(s)
+          if (!s.isRepo && repoRoot()) {
+            // the overridden repository vanished — fall back to the workspace
+            setRepoRoot(null)
+            return
+          }
           if (!s.isRepo) {
             setBranches({ current: null, local: [], remote: [] })
             setLog([])
@@ -298,6 +481,15 @@ export default Plugin.define({
         } catch (error) {
           setNote(`git-control: ${String((error as Error)?.message ?? error)}`)
         }
+      }
+
+      async function clearRoot() {
+        try {
+          await rpc().repoClear({ sessionID: props.sessionID() })
+        } catch {
+          // best effort; the panel override still clears locally
+        }
+        setRepoRoot(null)
       }
 
       async function act(label: string, run: () => Promise<OperateOut | CommitOut>) {
@@ -318,7 +510,7 @@ export default Plugin.define({
         const text = message().trim()
         if (!text || busy()) return
         await act(status()?.merging ? "Merge commit" : "Commit", () =>
-          rpc().commit({ directory: props.dir(), message: text, stageAll: stageAll() }),
+          rpc().commit({ directory: dir(), message: text, stageAll: stageAll() }),
         )
         if (!note().includes("✗")) setMessage("")
       }
@@ -329,7 +521,7 @@ export default Plugin.define({
         setBusy(true)
         setNote("")
         try {
-          const r = await rpc().prLink({ directory: props.dir() })
+          const r = await rpc().prLink({ directory: dir() })
           if (r.ok && r.url) {
             if (r.title) {
               try {
@@ -351,7 +543,7 @@ export default Plugin.define({
       }
 
       createEffect(() => {
-        props.dir()
+        dir()
         setDiffPath(null)
         setExpanded(null)
         setDetail(null)
@@ -427,6 +619,15 @@ export default Plugin.define({
                   <Show when={conflictCount(s().files) > 0}>
                     <span class="ggc-pill ggc-bad" title="conflicted files that need resolution">⚠ {conflictCount(s().files)}</span>
                   </Show>
+                  <Show when={repoRoot()}>
+                    <button
+                      class="ggc-btn ggc-mini"
+                      title="Drop the panel's repository override and go back to the workspace folder (also clears the session instruction)"
+                      onClick={() => void clearRoot()}
+                    >
+                      Back to workspace
+                    </button>
+                  </Show>
                   <button
                     class="ggc-refresh"
                     classList={{ "ggc-spin": busy() }}
@@ -453,7 +654,7 @@ export default Plugin.define({
                         class="ggc-btn ggc-btn--danger"
                         disabled={busy()}
                         title="git merge/cherry-pick/revert --abort — cancels the operation and restores the state from before it"
-                        onClick={() => act("Abort", () => rpc().abort({ directory: props.dir() }))}
+                        onClick={() => act("Abort", () => rpc().abort({ directory: dir() }))}
                       >
                         Abort
                       </button>
@@ -464,7 +665,7 @@ export default Plugin.define({
                 <div class="ggc-card">
                   <div class="ggc-label">Sync</div>
                   <div class="ggc-row">
-                    <button class="ggc-btn" disabled={busy()} onClick={() => act("Fetch", () => rpc().fetch({ directory: props.dir() }))}>
+                    <button class="ggc-btn" disabled={busy()} onClick={() => act("Fetch", () => rpc().fetch({ directory: dir() }))}>
                       Fetch
                     </button>
                     <select
@@ -477,14 +678,14 @@ export default Plugin.define({
                       <option value="rebase">Rebase</option>
                       <option value="merge">Merge</option>
                     </select>
-                    <button class="ggc-btn" disabled={busy()} onClick={() => act("Pull", () => rpc().pull({ directory: props.dir(), strategy: strategy() }))}>
+                    <button class="ggc-btn" disabled={busy()} onClick={() => act("Pull", () => rpc().pull({ directory: dir(), strategy: strategy() }))}>
                       Pull
                     </button>
                     <span class="ggc-spacer" />
                     <button
                       class="ggc-btn ggc-btn--primary"
                       disabled={busy()}
-                      onClick={() => act(s().upstream ? "Push" : "Publish", () => rpc().push({ directory: props.dir(), setUpstream: !s().upstream }))}
+                      onClick={() => act(s().upstream ? "Push" : "Publish", () => rpc().push({ directory: dir(), setUpstream: !s().upstream }))}
                     >
                       {s().upstream ? (s().ahead > 0 ? `Push ↑${s().ahead}` : "Push") : "Publish (push -u)"}
                     </button>
@@ -513,7 +714,7 @@ export default Plugin.define({
                           title="git remote add origin <url> (or set-url if origin exists), then fetch once"
                           onClick={async () => {
                             const url = remoteUrl().trim()
-                            await act("Set remote", () => rpc().setRemote({ directory: props.dir(), url }))
+                            await act("Set remote", () => rpc().setRemote({ directory: dir(), url }))
                             if (note().startsWith("Set remote ✓")) setRemoteUrl("")
                           }}
                         >
@@ -544,10 +745,10 @@ export default Plugin.define({
                     </Show>
                   </div>
                   <div class="ggc-row">
-                    <button class="ggc-btn" disabled={busy()} onClick={() => act("Stage all", () => rpc().stage({ directory: props.dir(), paths: [] }))}>
+                    <button class="ggc-btn" disabled={busy()} onClick={() => act("Stage all", () => rpc().stage({ directory: dir(), paths: [] }))}>
                       Stage all
                     </button>
-                    <button class="ggc-btn" disabled={busy()} onClick={() => act("Unstage all", () => rpc().unstage({ directory: props.dir(), paths: [] }))}>
+                    <button class="ggc-btn" disabled={busy()} onClick={() => act("Unstage all", () => rpc().unstage({ directory: dir(), paths: [] }))}>
                       Unstage all
                     </button>
                   </div>
@@ -586,7 +787,7 @@ export default Plugin.define({
                                       title={isConflict(file) ? "git add — mark this file resolved by staging it" : "git add — stage just this file for the next commit"}
                                       onClick={(e) => {
                                         e.stopPropagation()
-                                        void act(`Stage ${file.path}`, () => rpc().stage({ directory: props.dir(), paths: [file.path] }))
+                                        void act(`Stage ${file.path}`, () => rpc().stage({ directory: dir(), paths: [file.path] }))
                                       }}
                                     >
                                       +
@@ -600,7 +801,7 @@ export default Plugin.define({
                                       title="git restore --staged — take just this file out of the commit, your edits stay in the file"
                                       onClick={(e) => {
                                         e.stopPropagation()
-                                        void act(`Unstage ${file.path}`, () => rpc().unstage({ directory: props.dir(), paths: [file.path] }))
+                                        void act(`Unstage ${file.path}`, () => rpc().unstage({ directory: dir(), paths: [file.path] }))
                                       }}
                                     >
                                       −
@@ -673,7 +874,7 @@ export default Plugin.define({
                       class="ggc-btn"
                       disabled={busy() || switchSel() === ""}
                       title="git switch — refuses if your uncommitted changes would be overwritten"
-                      onClick={() => act("Switch", () => rpc().checkout({ directory: props.dir(), name: switchSel(), create: false, force: false }))}
+                      onClick={() => act("Switch", () => rpc().checkout({ directory: dir(), name: switchSel(), create: false, force: false }))}
                     >
                       Switch
                     </button>
@@ -681,7 +882,7 @@ export default Plugin.define({
                       class="ggc-btn ggc-btn--danger"
                       disabled={busy() || switchSel() === ""}
                       title="git switch --discard-changes — destroys uncommitted changes"
-                      onClick={() => act("Force switch", () => rpc().checkout({ directory: props.dir(), name: switchSel(), create: false, force: true }))}
+                      onClick={() => act("Force switch", () => rpc().checkout({ directory: dir(), name: switchSel(), create: false, force: true }))}
                     >
                       Force
                     </button>
@@ -701,7 +902,7 @@ export default Plugin.define({
                       title="git switch -c — creates the branch and checks it out"
                       onClick={async () => {
                         const name = newBranch().trim()
-                        await act(`Create ${name}`, () => rpc().checkout({ directory: props.dir(), name, create: true, force: false }))
+                        await act(`Create ${name}`, () => rpc().checkout({ directory: dir(), name, create: true, force: false }))
                         setNewBranch("")
                       }}
                     >
@@ -723,7 +924,7 @@ export default Plugin.define({
                       class="ggc-btn"
                       disabled={busy() || mergeSel() === ""}
                       title="git merge --no-edit — if files conflict, the merge stays open in this panel for you to resolve"
-                      onClick={() => act("Merge", () => rpc().merge({ directory: props.dir(), branch: mergeSel() }))}
+                      onClick={() => act("Merge", () => rpc().merge({ directory: dir(), branch: mergeSel() }))}
                     >
                       Merge
                     </button>
@@ -772,7 +973,7 @@ export default Plugin.define({
                                           title="git cherry-pick -n — applies this commit's changes onto your current branch as pending changes (nothing is committed). Needs a clean working tree"
                                           onClick={() =>
                                             arm("apply", async () => {
-                                              await act("Apply to branch", () => rpc().applyCommit({ directory: props.dir(), hash: d().hash }))
+                                              await act("Apply to branch", () => rpc().applyCommit({ directory: dir(), hash: d().hash }))
                                             })
                                           }
                                         >
@@ -785,7 +986,7 @@ export default Plugin.define({
                                           title="git revert — creates a new commit that undoes all of this commit's changes. Needs a clean working tree"
                                           onClick={() =>
                                             arm("undo", async () => {
-                                              await act("Undo commit", () => rpc().revertCommit({ directory: props.dir(), hash: d().hash }))
+                                              await act("Undo commit", () => rpc().revertCommit({ directory: dir(), hash: d().hash }))
                                             })
                                           }
                                         >
@@ -826,7 +1027,7 @@ export default Plugin.define({
                                                     e.stopPropagation()
                                                     arm(f.path, async () => {
                                                       await act(`Checkout ${f.path}`, () =>
-                                                        rpc().checkoutFile({ directory: props.dir(), hash: d().hash, path: f.path }),
+                                                        rpc().checkoutFile({ directory: dir(), hash: d().hash, path: f.path }),
                                                       )
                                                     })
                                                   }}
@@ -849,8 +1050,10 @@ export default Plugin.define({
                     </For>
                   </div>
                 </div>
+                <RepoFinder root={() => dir()} sessionID={props.sessionID} rpc={rpc} onPick={(p) => setRepoRoot(p)} />
               </>
               ) : (
+                <>
                 <div class="ggc-card" style={{ "border-color": "rgba(88,166,255,.4)" }}>
                   <div style={{ "font-weight": 600, color: "#58a6ff" }}>This folder isn't a Git repository</div>
                   <div class="ggc-hint">
@@ -862,7 +1065,7 @@ export default Plugin.define({
                       class="ggc-btn ggc-btn--primary"
                       disabled={busy()}
                       title="git init — start tracking the files in this folder; creates a hidden .git folder and touches nothing else"
-                      onClick={() => void act("Initialize repository", () => rpc().init({ directory: props.dir() }))}
+                      onClick={() => void act("Initialize repository", () => rpc().init({ directory: dir() }))}
                     >
                       Initialize repository
                     </button>
@@ -877,6 +1080,8 @@ export default Plugin.define({
                     </button>
                   </div>
                 </div>
+                <RepoFinder root={() => props.dir()} sessionID={props.sessionID} rpc={rpc} onPick={(p) => setRepoRoot(p)} />
+                </>
               )
             )}
           </Show>

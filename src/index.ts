@@ -1,9 +1,14 @@
 import { Plugin } from "@opencode/plugin"
 import { GitControl } from "./rpc.js"
 import * as g from "./git.js"
+import { looksLikeRepo, searchRepos } from "./repos.js"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
+
+// Session-instruction key the panel writes so the model sees the repository
+// the user picked in the "Search subfolders…" card (see repoSelect below).
+const CONTEXT_KEY = "prudentdev.git-control.repository"
 
 // ---------------------------------------------------------------------------
 // Surface liveness ledger.
@@ -242,6 +247,57 @@ export default Plugin.define({
       ping: async (input) => {
         const surface = (input as { surface?: string }).surface
         if (surface === "gui" || surface === "tui") recordPing(surface)
+        return { ok: true }
+      },
+
+      repoSearch: async (input, context) => {
+        const c = context as HandlerContext
+        const i = input as { root?: string; resume?: boolean }
+        const root = (i.root || "").trim() || dir(input as AnyInput, c)
+        return searchRepos(root, { resume: i.resume === true })
+      },
+
+      // Selecting a repository does two things: the panel roots itself there
+      // (the GUI keeps that state), and — when the routed session id is supplied
+      // — the choice becomes an instruction entry on that session, which is how
+      // the selected repository reaches the model's context. Both steps are
+      // independent: a host without the instructions API still gets the panel.
+      repoSelect: async (input, context) => {
+        const c = context as HandlerContext
+        const i = input as { path?: string; sessionID?: string }
+        const target = (i.path ?? "").trim()
+        if (!target || !looksLikeRepo(target)) {
+          return { ok: false, path: target, branch: null, message: `${target || "(empty path)"} is not a git repository` }
+        }
+        let branch: string | null = null
+        try {
+          branch = (await g.readStatus(target, c.signal)).branch
+        } catch {
+          // the branch label is cosmetic; the selection stands without it
+        }
+        if (i.sessionID) {
+          try {
+            await ctx.session.instructions.entry.put({
+              sessionID: i.sessionID,
+              key: CONTEXT_KEY,
+              value: { path: target, branch, selectedAt: Date.now() },
+            })
+          } catch {
+            // host without the (experimental) instructions API: panel-only selection
+          }
+        }
+        return { ok: true, path: target, branch, message: null }
+      },
+
+      repoClear: async (input, context) => {
+        const i = input as { sessionID?: string }
+        if (i.sessionID) {
+          try {
+            await ctx.session.instructions.entry.remove({ sessionID: i.sessionID, key: CONTEXT_KEY })
+          } catch {
+            // best effort, like the put above
+          }
+        }
         return { ok: true }
       },
     })

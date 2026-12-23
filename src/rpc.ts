@@ -78,6 +78,38 @@ export interface ShowOut {
   files: CommitFile[]
 }
 
+export interface RepoHit {
+  /** Absolute path of the repository root. */
+  path: string
+  /** Workspace-relative path, unix separators, for display. */
+  rel: string
+  /** Depth below the searched root (direct children = 1). */
+  depth: number
+}
+
+export interface RepoSearchOut {
+  repos: RepoHit[]
+  /** True when the whole tree was searched (frontier exhausted). */
+  done: boolean
+  /** True when the result cap was hit before the frontier ran out. */
+  capped: boolean
+  /** Deepest level scanned so far. */
+  depthReached: number
+  /** Wall-clock ms spent scanning across all passes of this session. */
+  elapsedMs: number
+  /** True when this call resumed (or was served by) an existing session. */
+  cached: boolean
+  /** Age of the session in ms. */
+  ageMs: number
+}
+
+export interface RepoSelectOut {
+  ok: boolean
+  path: string
+  branch: string | null
+  message: string | null
+}
+
 // ---------------------------------------------------------------------------
 // JSON Schema helpers
 // ---------------------------------------------------------------------------
@@ -105,6 +137,7 @@ const PR_LINK = obj({ ok: bool, output: str, url: strOrNull, title: strOrNull },
 const COMMIT = obj({ ok: bool, output: str, hash: strOrNull }, ["ok", "output"])
 const LOG_ENTRY = obj({ hash: str, subject: str, author: str, when: str }, ["hash", "subject"])
 const COMMIT_FILE = obj({ path: str, status: str, additions: int, deletions: int }, ["path", "status", "additions", "deletions"])
+const REPO_HIT = obj({ path: str, rel: str, depth: int }, ["path", "rel", "depth"])
 
 const ERRORS = {
   not_repo: obj({}),
@@ -248,6 +281,36 @@ export const GitControl = Rpc.define({
     // actually registered in a live host?" instead of guessing from logs.
     ping: {
       input: input({ surface: { type: "string", enum: ["gui", "tui"] } }, ["surface"]),
+      output: obj({ ok: bool }),
+    },
+    // Subfolder repository discovery (the "Search subfolders…" card). The
+    // server walks breadth-first under a ~1s wall-clock budget and keeps a
+    // short-lived session per root, so "search deeper" resumes the saved
+    // frontier and reopening the card within the TTL is cached, not re-walked.
+    repoSearch: {
+      input: input({ root: str, resume: bool }),
+      output: obj(
+        {
+          repos: arr(REPO_HIT),
+          done: bool,
+          capped: bool,
+          depthReached: int,
+          elapsedMs: int,
+          cached: bool,
+          ageMs: int,
+        },
+        ["repos", "done", "capped", "depthReached", "elapsedMs", "cached", "ageMs"],
+      ),
+    },
+    // Makes a discovered folder the panel's root AND, when the GUI supplies the
+    // routed session id, an instruction entry on that session so the model sees
+    // the selected repository in its context.
+    repoSelect: {
+      input: input({ path: str, sessionID: str }),
+      output: obj({ ok: bool, path: str, branch: strOrNull, message: strOrNull }, ["ok", "path"]),
+    },
+    repoClear: {
+      input: input({ sessionID: str }),
       output: obj({ ok: bool }),
     },
   },

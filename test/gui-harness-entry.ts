@@ -5,6 +5,7 @@
 // component bodies (signals, memos, cleanup) execute exactly as the Desktop
 // host would run them — no browser, no DOM, one runtime instance.
 import gui from "../src/gui.tsx";
+import { RepoFinder } from "../src/gui.tsx";
 import { createRoot } from "solid-js";
 
 function walk(node: unknown, out: string[], classes: Set<string>): void {
@@ -62,4 +63,4 @@ export function renderPanel(
   return { text, classes };
 }
 
-export { gui };
+export { gui, RepoFinder };

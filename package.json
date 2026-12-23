@@ -1,6 +1,6 @@
 {
   "name": "epic-visual-git",
-  "version": "0.4.3",
+  "version": "0.5.0",
   "type": "module",
   "description": "Epic Visual Git — an interactive Git control panel for OpenCode: branches, fetch, pull, stage, commit, merge, push, one-tap pull requests in your browser, colored diffs, and commit-level undo/apply from the OpenCode Desktop panel or the TUI. Made with love by PrudentDev.",
   "keywords": [
@@ -42,7 +42,7 @@
   ],
   "scripts": {
     "build": "vite build",
-    "test": "tsx test/idempotency.test.ts && tsx test/gui-harness.test.ts && tsx test/doctor-liveness.test.ts",
+    "test": "tsx test/idempotency.test.ts && tsx test/gui-harness.test.ts && tsx test/doctor-liveness.test.ts && tsx test/repo-search.test.ts",
     "doctor": "node bin/cli.mjs doctor"
   },
   "dependencies": {
