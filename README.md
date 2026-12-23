@@ -10,9 +10,12 @@ commit, merge, and push from a dialog-driven GUI in the OpenCode TUI, and from a
 > On Desktop 2.5.x stay on **0.5.x**: 2.6 dropped the legacy GUI bundle 2.5 reads, and 2.5 cannot
 > load a manifest. The server and TUI parts work on either host generation. The first 0.6.0 panel
 > covers status, ahead/behind, fetch/pull/push with strategy, per-file and bulk stage/unstage,
-> commit with auto-stage, the merge banner with abort, initialize, and the folder/terminal
-> hand-offs; the diff view, history with revert/apply, the pull-request button, the branch picker
-> and subfolder repository search follow in the next 0.6.x releases.
+> diff-on-click, commit with auto-stage, the merge banner with abort, initialize, branch
+> checkout and creation, history with undo/apply, the pull-request button, and the folder/
+> terminal hand-offs; the subfolder repository search card follows in the next 0.6.x release.
+>
+> After a restart or a plugin reload, Desktop asks once to trust the plugin's single capability
+> (`server-write`, RPC to the local git server) — Enable is the intended answer.
 
 ## Install — one command
 

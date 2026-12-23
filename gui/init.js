@@ -22,6 +22,7 @@ module.exports = plugin.defineWindow((ctx) => {
   const sessions = ctx.GetService("Sessions");
   const layout = ctx.GetService("Layout");
   const toast = ctx.GetService("Toast");
+  const system = ctx.GetService("System");
 
   // --------------------------------------------------------------- state --
   // Plain closure state. `version` is the redraw signal: Fire() bumps its
@@ -30,6 +31,7 @@ module.exports = plugin.defineWindow((ctx) => {
   // half goes away; `disposed` still guards every async publish.
   const version = ctx.CreateSignal();
   const commitEditor = ctx.CreateEditor("");
+  const branchCreateEditor = ctx.CreateEditor("");
   const state = {
     sessionId: "",
     directory: "", // the session's workspace folder
@@ -43,6 +45,10 @@ module.exports = plugin.defineWindow((ctx) => {
     diffLoading: false,
     diffText: "",
     diffError: "",
+    branches: null, // BranchesOut for the header picker
+    log: null, // History commits once loaded
+    logOpen: false,
+    createOpen: false,
     pullStrategy: "ff",
     stageAll: false,
   };
@@ -119,6 +125,29 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   }
 
+  async function refreshBranches() {
+    try {
+      const b = await call("branches", {});
+      if (!disposed) {
+        mutate(() => {
+          state.branches = b && b.local ? b : { current: null, local: [], remote: [] };
+        });
+      }
+    } catch (_) {
+      // not_repo or a transient failure: the header select keeps its placeholder
+    }
+  }
+
+  async function refreshLog() {
+    if (!state.logOpen || disposed) return;
+    try {
+      const l = await call("log", { limit: 15 });
+      if (!disposed) mutate(() => { state.log = l && l.commits ? l.commits : []; });
+    } catch (_) {
+      if (!disposed) mutate(() => { state.log = []; });
+    }
+  }
+
   function queueRefresh() {
     const loop = async () => {
       do {
@@ -135,6 +164,8 @@ module.exports = plugin.defineWindow((ctx) => {
   function sync() {
     ping();
     queueRefresh();
+    void refreshBranches();
+    void refreshLog();
   }
 
   // Session (re)binding. Render calls this with the routed props (no force);
@@ -160,6 +191,10 @@ module.exports = plugin.defineWindow((ctx) => {
         state.diffText = "";
         state.diffError = "";
         state.diffLoading = false;
+        state.branches = null;
+        state.log = null;
+        state.logOpen = false;
+        state.createOpen = false;
       });
       rootReady = adoptRoot(sessionId);
     }
@@ -188,7 +223,9 @@ module.exports = plugin.defineWindow((ctx) => {
     try {
       out = await call(method, input || {});
       const ok = !out || out.ok !== false;
-      const text = okText ? okText(out) : outputText(out);
+      // A refused operation (ok:false) always speaks with the server's own
+      // output, never the success phrasing.
+      const text = ok && okText ? okText(out) : outputText(out);
       if (!disposed) mutate(() => { state.lastOp = { ok, text }; });
       return out;
     } catch (err) {
@@ -202,6 +239,9 @@ module.exports = plugin.defineWindow((ctx) => {
       if (!disposed) {
         mutate(() => { state.busy = ""; });
         queueRefresh();
+        // A checkout moves the picker; a commit or revert moves the history.
+        void refreshBranches();
+        void refreshLog();
       }
     }
   }
@@ -219,6 +259,7 @@ module.exports = plugin.defineWindow((ctx) => {
     if (out && out.ok !== false && !disposed) commitEditor.SetText("");
   }
   commitEditor.Submitted.Connect(() => { void doCommit(); });
+  branchCreateEditor.Submitted.Connect(() => { void doCreateBranch(); });
 
   // Clicking a file row toggles its diff inline under the list — the old
   // window's signature move. The server resolves untracked files with
@@ -257,6 +298,60 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   }
 
+  function firstLine(text) {
+    const raw = typeof text === "string" ? text.trim() : "";
+    return raw ? raw.split(/\r?\n/)[0].trim() : "";
+  }
+
+  // The old window's PR move: copy the title (so a host page without URL
+  // prefill still receives it), open the host's PR page, say what happened.
+  async function doPrLink() {
+    if (state.busy || disposed) return;
+    mutate(() => { state.busy = "prLink"; });
+    try {
+      const out = await call("prLink", {});
+      if (disposed) return;
+      // Same rule as the old window: only a real ok+url opens a browser; the
+      // server's output line already explains every refusal ("no remote
+      // repository configured — …", "you are on a detached HEAD — …").
+      if (out && out.ok && out.url) {
+        if (out.title) system.CopyText(out.title);
+        system.OpenExternal(out.url);
+        mutate(() => {
+          state.lastOp = { ok: true, text: firstLine(out.output) || "Pull request page opened" };
+        });
+      } else {
+        mutate(() => {
+          state.lastOp = {
+            ok: false,
+            text: firstLine(out && out.output) || "No pull-request URL",
+          };
+        });
+      }
+    } catch (err) {
+      if (!disposed) {
+        const message = err.message || String(err);
+        mutate(() => { state.lastOp = { ok: false, text: message }; });
+        toast.Error("Git", message);
+      }
+    } finally {
+      if (!disposed) mutate(() => { state.busy = ""; });
+    }
+  }
+
+  async function doCreateBranch() {
+    const name = branchCreateEditor.Text().trim();
+    if (!name) {
+      mutate(() => { state.lastOp = { ok: false, text: "Name the new branch first" }; });
+      return;
+    }
+    const out = await run("checkout", { name, create: true, force: false }, () => `Created ${name}`);
+    if (out && out.ok !== false && !disposed) {
+      branchCreateEditor.SetText("");
+      mutate(() => { state.createOpen = false; });
+    }
+  }
+
   // ---------------------------------------------------------- porcelain --
   // Mirrors src/git.ts and the 2.5.x GUI: blank means "", untracked is "?",
   // conflicts are U / AA / DD; a conflict cannot be unstaged (git refuses).
@@ -286,31 +381,47 @@ module.exports = plugin.defineWindow((ctx) => {
 
   // --------------------------------------------------------------- view --
   function header(st, busy) {
-    const title = !st
-      ? state.loadError
-        ? "Git"
-        : "…"
-      : st.isRepo
-        ? st.branch || "(detached)"
-        : "Not a repository";
     const tags = [];
     if (st && st.isRepo) {
       if (st.ahead > 0) tags.push(`↑${st.ahead}`);
       if (st.behind > 0) tags.push(`↓${st.behind}`);
     }
+    const current = state.branches && state.branches.current ? state.branches.current : "";
     return ui.row({ gap: 6, align: "center" }, [
-      ui.icon("branch", { size: 14, color: "icon-weak" }),
-      ui.text(title, {
-        weight: "semibold",
-        size: 13,
-        truncate: true,
+      // The branch picker: the select shows the checked-out branch and a pick
+      // checks another out (the server refuses a dirty switch and says why).
+      ui.select({
+        value: current,
+        placeholder: current
+          ? ""
+          : st && st.isRepo
+            ? st.branch || "detached HEAD"
+            : st
+              ? "Not a repository"
+              : "…",
+        options: state.branches
+          ? state.branches.local.map((b) => ({ value: b.name, label: b.name }))
+          : [],
+        disabled: busy || !st || !st.isRepo,
         grow: 1,
-        color: st && st.isRepo ? "text-strong" : "text-weak",
-        help: state.root || state.directory,
+        onChange: (event) => {
+          const name = event.value || "";
+          if (!name || name === current) return;
+          void run("checkout", { name, create: false, force: false }, () => `Switched to ${name}`);
+        },
       }),
       tags.length
         ? ui.text(tags.join(" "), { size: 11, mono: true, tabular: true, color: "text-weak" })
         : null,
+      ui.iconButton({
+        icon: "plus",
+        label: "New branch",
+        help: "Create and switch to a new branch",
+        variant: "ghost",
+        size: "small",
+        disabled: busy || !st || !st.isRepo,
+        onPress: () => mutate(() => { state.createOpen = !state.createOpen; }),
+      }),
       ui.iconButton({
         icon: "refresh",
         label: "Refresh",
@@ -337,6 +448,26 @@ module.exports = plugin.defineWindow((ctx) => {
         size: "small",
         disabled: busy || !st || !st.isRepo,
         onPress: () => void run("openTerminal", {}, () => "Terminal opened"),
+      }),
+    ]);
+  }
+
+  function createRow(busy) {
+    return ui.row({ gap: 6, align: "center" }, [
+      ui.field({
+        editor: branchCreateEditor,
+        placeholder: "new-branch-name",
+        size: "small",
+        grow: 1,
+      }),
+      ui.button({
+        text: "Create",
+        icon: "plus",
+        variant: "primary",
+        size: "small",
+        disabled: busy,
+        loading: state.busy === "checkout",
+        onPress: () => void doCreateBranch(),
       }),
     ]);
   }
@@ -425,6 +556,18 @@ module.exports = plugin.defineWindow((ctx) => {
         loading: state.busy === "push",
         onPress: () => void run("push", { setUpstream: !st.upstream }, null),
       }),
+      ui.button({
+        text: "Pull Request",
+        icon: "github",
+        size: "small",
+        variant: "outline",
+        disabled: busy || !st.remotes.length,
+        loading: state.busy === "prLink",
+        help: st.remotes.length
+          ? "Open your host's pull-request page for this branch"
+          : "Add a remote first",
+        onPress: () => void doPrLink(),
+      }),
     ]);
   }
 
@@ -454,6 +597,17 @@ module.exports = plugin.defineWindow((ctx) => {
             onPress: () => void run("unstage", { paths: unstagable }, null),
           })
         : null,
+      ui.button({
+        text: state.logOpen ? "Hide history" : "History",
+        size: "small",
+        variant: "ghost",
+        disabled: busy || !st || !st.isRepo,
+        onPress: () => {
+          const open = !state.logOpen;
+          mutate(() => { state.logOpen = open; });
+          if (open) void refreshLog();
+        },
+      }),
     ]);
   }
 
@@ -611,8 +765,18 @@ module.exports = plugin.defineWindow((ctx) => {
     ]);
   }
 
+  // The host's draw watchdog stops the panel after 250ms without an await, so
+  // a giant diff must never be rebuilt per redraw: the server already caps a
+  // diff at 400 KB, the row cap keeps the node count sane, and the built nodes
+  // are cached until the next diff actually loads (diffVersion bumps), so a
+  // refresh event never re-walks thousands of lines.
+  const DIFF_LINE_CAP = 1500;
+  let diffCache = { version: -1, nodes: null };
+
   function diffLines() {
-    const lines = state.diffText.split(/\r?\n/).slice(0, 5000);
+    if (diffCache.version === state.diffVersion && diffCache.nodes) return diffCache.nodes;
+    const all = state.diffText.split(/\r?\n/);
+    const lines = all.slice(0, DIFF_LINE_CAP);
     const children = [];
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
@@ -632,13 +796,78 @@ module.exports = plugin.defineWindow((ctx) => {
       }
       children.push(ui.text(line || " ", { mono: true, size: 11, color, noWrap: true }));
     }
+    if (all.length > DIFF_LINE_CAP) {
+      children.push(
+        ui.text(`… ${all.length - DIFF_LINE_CAP} more lines not shown`, {
+          mono: true,
+          size: 11,
+          color: "text-weaker",
+        }),
+      );
+    }
+    diffCache = { version: state.diffVersion, nodes: children };
     return children;
+  }
+
+  function historyRow(c, busy) {
+    return ui.col({ gap: 1, px: 6, py: 3, hover: "surface-hover" }, [
+      ui.row({ gap: 6, align: "center" }, [
+        ui.text(c.subject, { size: 12, truncate: true, grow: 1, help: c.subject }),
+        ui.iconButton({
+          icon: "outline-undo",
+          label: `Undo commit ${c.hash}`,
+          help: "Undo commit (revert)",
+          variant: "ghost",
+          size: "small",
+          disabled: busy,
+          onPress: () => void run("revertCommit", { hash: c.hash }, () => `Reverted ${c.hash.slice(0, 7)}`),
+        }),
+        ui.iconButton({
+          icon: "outline-rotate-clockwise",
+          label: `Apply ${c.hash}`,
+          help: "Apply to branch",
+          variant: "ghost",
+          size: "small",
+          disabled: busy,
+          onPress: () => void run("applyCommit", { hash: c.hash }, () => `Applied ${c.hash.slice(0, 7)}`),
+        }),
+      ]),
+      ui.text([c.hash.slice(0, 7), c.author, c.when].filter(Boolean).join(" · "), {
+        size: 10,
+        color: "text-weaker",
+        truncate: true,
+      }),
+    ]);
+  }
+
+  function historySection(busy) {
+    const rows = !state.log
+      ? [ui.shimmer("Reading history…", { color: "text-weak" })]
+      : state.log.length
+        ? state.log.map((c) => historyRow(c, busy))
+        : [ui.text("No commits yet", { size: 12, color: "text-weaker", py: 4 })];
+    return ui.col({ gap: 4 }, [
+      ui.row({ gap: 6, align: "center" }, [
+        ui.text("History", { size: 11, weight: "semibold", color: "text-weak", grow: 1 }),
+        ui.iconButton({
+          icon: "refresh",
+          label: "Reload history",
+          help: "Reload history",
+          variant: "ghost",
+          size: "small",
+          onPress: () => void refreshLog(),
+        }),
+      ]),
+      ui.col({ gap: 0, scrollY: true, maxH: 220, border: "border-weak", radius: 6 }, rows),
+    ]);
   }
 
   function build() {
     const st = state.status;
     const busy = state.busy !== "";
-    const children = [header(st, busy), ui.divider()];
+    const children = [header(st, busy)];
+    if (st && st.isRepo && state.createOpen) children.push(createRow(busy));
+    children.push(ui.divider());
     if (st && st.merging) children.push(mergeBanner(busy));
     if (state.loadError && !st) children.push(loadErrorRow());
     if (!st && !state.loadError) {
@@ -650,6 +879,7 @@ module.exports = plugin.defineWindow((ctx) => {
       children.push(countsRow(st, busy));
       children.push(fileList(st, busy));
       if (state.diffPath) children.push(diffSection());
+      if (state.logOpen) children.push(historySection(busy));
       children.push(ui.divider());
       children.push(commitRow(busy));
     }
