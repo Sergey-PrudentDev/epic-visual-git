@@ -140,6 +140,19 @@ assert.ok(
 );
 assert.ok(guiSrc.includes("when={s().remotes.length === 0}"), "the no-remote origin row still renders");
 
+// v0.5.15 (Serge, 2026-12-23: the search "should be preselected so they can
+// just start typing"): the popup focuses its quick-search field on open and
+// hands focus back to the trigger on close; preventScroll keeps the focus from
+// scrolling the panel under the placed popup.
+assert.ok(
+  guiSrc.includes("searchInput?.focus({ preventScroll: true })"),
+  "the popup pre-focuses its quick-search field on open",
+);
+assert.ok(
+  guiSrc.includes("trigger?.focus({ preventScroll: true })"),
+  "closing hands focus back to the trigger button",
+);
+
 // (b) the panel really renders
 const panels = (added.get("panel") ?? []) as { render: (props: unknown) => unknown }[];
 assert.ok(panels.length >= 1, "GUI part registers the side panel");

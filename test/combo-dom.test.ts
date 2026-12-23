@@ -196,6 +196,11 @@ assert.deepEqual(rows(), ["main · current", "release/2026-12", "origin/feature/
 
 // Quick search narrows the list, clearing restores it.
 const input = pop.querySelector(".ggc-input") as HTMLInputElement;
+assert.equal(
+  win.document.activeElement,
+  input,
+  "opening pre-focuses the quick-search field (start typing without clicking)",
+);
 input.value = "clip";
 input.dispatchEvent(new win.Event("input", { bubbles: true }));
 await until(() => rows().length === 1 && rows()[0].includes("clip-fix"), "the quick search filters the list");
@@ -223,6 +228,7 @@ await until(() => pop.style.top === "436px", "the popup flips above the trigger 
 // Escape closes.
 input.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
 await until(() => popupIn() === null, "Escape closes the dropdown");
+assert.equal(win.document.activeElement, button, "Escape hands focus back to the trigger button");
 
 // Click-away closes: a pointerdown outside BOTH the trigger and the popup.
 click(button);

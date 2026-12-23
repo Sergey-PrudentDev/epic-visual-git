@@ -215,7 +215,9 @@ export function BranchCombo(props: {
   // absolutely-positioned popup to a sliver (field-reported)
   const [pos, setPos] = createSignal<{ left: number; top: number; width: number } | null>(null)
   let el: HTMLSpanElement | undefined
+  let trigger: HTMLButtonElement | undefined
   let pop: HTMLDivElement | undefined
+  let searchInput: HTMLInputElement | undefined
   let portalEl: HTMLDivElement | undefined
   // how far a host displaced our fixed popup, measured once per open; every
   // placement we set is shifted by the inverse so the painted popup lands on
@@ -263,11 +265,18 @@ export function BranchCombo(props: {
     document.body.appendChild(portal)
     portalEl = portal
     const dispose = render(() => <ComboPopup />, portal)
+    // the quick-search field takes focus the moment the popup opens, so the
+    // user can just type without clicking into it first (Serge, 2026-12-23).
+    // preventScroll: focusing must never scroll the panel under an already
+    // placed popup (the scroll handler would then have to chase it).
+    searchInput?.focus({ preventScroll: true })
     onCleanup(() => {
       dispose()
       portal.remove()
       portalEl = undefined
       pop = undefined
+      // hand focus back to the trigger on close (Escape, pick, click-away)
+      trigger?.focus({ preventScroll: true })
     })
     // one paint-time refinement: flip with the now-known painted height, and
     // cancel any host displacement of the fixed coordinates in a single step.
@@ -340,6 +349,7 @@ export function BranchCombo(props: {
         <style>{COMBO_POPUP_CSS}</style>
         <input
           class="ggc-input"
+          ref={(r) => (searchInput = r)}
           style={{ width: "100%", "box-sizing": "border-box" }}
           placeholder="Quick search branches…"
           value={q()}
@@ -395,6 +405,7 @@ export function BranchCombo(props: {
     <span class="ggc-combo" ref={(r) => (el = r)}>
       <button
         type="button"
+        ref={(r) => (trigger = r)}
         class="ggc-btn"
         style={{ "max-width": "185px", overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }}
         aria-haspopup="listbox"
