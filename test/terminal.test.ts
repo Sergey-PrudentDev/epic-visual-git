@@ -94,20 +94,33 @@ assert.equal(appleScriptQuote('C:\\a"b'), 'C:\\\\a\\"b');
 // ---------- resolveExecutable: PATHEXT-aware PATH scan, then known paths ----------
 {
   const dir = mkdtempSync(join(tmpdir(), "gitc-terminal-"));
-  writeFileSync(join(dir, "pwsh.exe"), "");
+  // The bare-name scan (exact executable name, no extension) behaves the same
+  // on every OS, so it is the cross-platform anchor of this block.
+  writeFileSync(join(dir, "pwsh"), "");
   const origPath = process.env.PATH;
   const origPatheXT = process.env.PATHEXT;
   try {
     process.env.PATH = `${dir}${path.delimiter}${origPath ?? ""}`;
     process.env.PATHEXT = ".EXE;.CMD";
-    // Windows is case-insensitive: the scan may return the PATHEXT casing
-    // (pwsh.EXE), which is the very same file spawn will run.
     assert.equal(
-      resolveExecutable("pwsh")?.toLowerCase(),
-      join(dir, "pwsh.exe").toLowerCase(),
-      "the PATH scan finds the planted pwsh.exe via PATHEXT",
+      resolveExecutable("pwsh"),
+      join(dir, "pwsh"),
+      "the PATH scan finds the planted executable by its bare name",
     );
     assert.equal(resolveExecutable("no-such-exe-ggc"), null, "an unknown executable resolves to null");
+    if (process.platform === "win32") {
+      // PATHEXT-appending with case-insensitive matching is Windows behaviour:
+      // planting pwsh-ext.exe means the scan may return the PATHEXT casing
+      // (pwsh-ext.EXE), which is the very same file spawn will run. A
+      // case-sensitive filesystem (the CI ubuntu runner) never resolves
+      // pwsh-ext -> pwsh-ext.EXE, so this half is pinned to Windows only.
+      writeFileSync(join(dir, "pwsh-ext.exe"), "");
+      assert.equal(
+        resolveExecutable("pwsh-ext")?.toLowerCase(),
+        join(dir, "pwsh-ext.exe").toLowerCase(),
+        "on Windows the PATHEXT scan finds pwsh-ext.exe regardless of casing",
+      );
+    }
   } finally {
     process.env.PATH = origPath;
     if (origPatheXT === undefined) delete process.env.PATHEXT;
