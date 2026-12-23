@@ -64,7 +64,7 @@ module.exports = plugin.defineWindow((ctx) => {
     showLoading: false,
     showErr: "",
     pullStrategy: "ff",
-    stageAll: false,
+    stageAll: true, // the old window's default: commit stages everything
   };
   let rootReady = Promise.resolve();
   let refreshing = false;
@@ -75,18 +75,19 @@ module.exports = plugin.defineWindow((ctx) => {
   function assign(fn) {
     fn();
   }
-  // The redraw signal, coalesced: an operation mutates state several times in
-  // one tick (busy on, result, busy off, refreshes landing), and a full-tree
-  // rebuild per Fire is exactly what trips the host's 250ms draw watchdog.
-  // Mutations within the same tick now produce ONE redraw.
-  let fireQueued = false;
+  // The redraw signal, coalesced to one per ~frame. Switching sessions fires
+  // ensure+focus+routed-changed at once, and every operation mutates state
+  // several times (busy on, result, busy off, status/branches/history
+  // landing on separate ticks) — a full-tree rebuild per Fire is what trips
+  // the host's 250ms draw watchdog when it processes them back-to-back. A
+  // 16ms window collapses a whole burst into ONE redraw.
+  let fireTimer = null;
   function fire() {
-    if (fireQueued || disposed) return;
-    fireQueued = true;
-    Promise.resolve().then(() => {
-      fireQueued = false;
+    if (fireTimer !== null || disposed) return;
+    fireTimer = setTimeout(() => {
+      fireTimer = null;
       if (!disposed) version.Fire();
-    });
+    }, 16);
   }
   function mutate(fn) {
     fn();
@@ -248,6 +249,12 @@ module.exports = plugin.defineWindow((ctx) => {
         state.showErr = "";
       });
       rootReady = adoptRoot(sessionId);
+      // The old window walked for subfolder repos as soon as the panel bound
+      // to a session. Without this the finder card's first open showed an
+      // empty state with no way to start the scan but collapse-and-reopen.
+      void rootReady.then(() => {
+        if (!disposed && !state.finderOut && !state.finderBusy) void runFinder(true);
+      });
     }
     sync();
   }
@@ -712,39 +719,40 @@ module.exports = plugin.defineWindow((ctx) => {
 
   // The old window's BranchCombo, rebuilt for host primitives. The host's
   // ui.select popup anchors away from its row and has no search, so the combo
-  // is inline instead: a trigger opens a bordered, filterable list directly
-  // under it. The filter is a real editor, so its Version is in the panel's
-  // memo key and the list narrows as Serge types.
-  function branchCombo(kind, st, placeholder, options, selected, onPick) {
+  // is inline instead: a fixed-width trigger toggles a bordered, filterable
+  // list of the same width. The list is a SIBLING of the trigger's row,
+  // never nested inside it: a column growing inside a row overflows instead
+  // of pushing the card's following lines down, which is what made the open
+  // list paint over the next sub-line. The filter is a real editor, so its
+  // Version is in the panel's memo key and the list narrows as you type.
+  const COMBO_W = 230;
+  function comboTrigger(kind, placeholder, selected) {
     const open = state.comboOpen === kind;
+    return ui.button({
+      text: selected || placeholder,
+      size: "small",
+      variant: "outline",
+      w: COMBO_W,
+      disabled: state.busy !== "",
+      onPress: () => {
+        mutate(() => {
+          state.comboOpen = open ? "" : kind;
+          if (!open) branchFilterEditor.SetText("");
+        });
+      },
+    });
+  }
+  function comboList(options, selected, currentBranch, onPick) {
     const filter = branchFilterEditor.Text().trim().toLowerCase();
     const shown = filter
       ? options.filter((o) => o.value.toLowerCase().includes(filter))
       : options;
-    const trigger = ui.row({ gap: 6, align: "center", grow: 1 }, [
-      ui.button({
-        text: selected || placeholder,
-        size: "small",
-        variant: "outline",
-        grow: 1,
-        disabled: state.busy !== "",
-        onPress: () => {
-          mutate(() => {
-            state.comboOpen = open ? "" : kind;
-            if (!open) branchFilterEditor.SetText("");
-          });
-        },
-      }),
-      ui.text(open ? "▴" : "▾", { size: 10, color: PALETTE.label }),
-    ]);
-    if (!open) return trigger;
-    return ui.col({ gap: 4 }, [
-      trigger,
+    return ui.col({ gap: 4, w: COMBO_W }, [
       ui.field({
         editor: branchFilterEditor,
         placeholder: "Filter branches…",
         size: "small",
-        grow: 1,
+        w: COMBO_W,
       }),
       ui.col(
         { gap: 0, scrollY: true, maxH: 160, border: PALETTE.border, radius: 8 },
@@ -768,7 +776,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 },
                 [
                   ui.text(o.value, { mono: true, size: 12, truncate: true, grow: 1 }),
-                  o.value === st.branch
+                  o.value === currentBranch
                     ? ui.text("current", { size: 10, color: PALETTE.accent })
                     : null,
                 ],
@@ -790,14 +798,7 @@ module.exports = plugin.defineWindow((ctx) => {
     return card("branch", "Branch", null, [
       sub("Switch to another branch"),
       ui.row({ gap: 6, align: "center" }, [
-        branchCombo(
-          "switch",
-          st,
-          "Choose a branch.",
-          locals,
-          state.switchSel,
-          (value) => mutate(() => { state.switchSel = value; }),
-        ),
+        comboTrigger("switch", "Choose a branch.", state.switchSel),
         ui.button({
           text: "Switch",
           size: "small",
@@ -816,6 +817,14 @@ module.exports = plugin.defineWindow((ctx) => {
           onPress: () => void doSwitch(true),
         }),
       ]),
+      state.comboOpen === "switch"
+        ? comboList(
+            locals,
+            state.switchSel,
+            st.branch,
+            (value) => mutate(() => { state.switchSel = value; }),
+          )
+        : null,
       sub(`Create a new branch from "${st.branch || "HEAD"}"`),
       ui.row({ gap: 6, align: "center" }, [
         ui.field({
@@ -836,14 +845,7 @@ module.exports = plugin.defineWindow((ctx) => {
       ]),
       sub(`Merge another branch into "${st.branch || "HEAD"}"`),
       ui.row({ gap: 6, align: "center" }, [
-        branchCombo(
-          "merge",
-          st,
-          "Choose a branch to merge.",
-          locals.filter((b) => b.value !== st.branch),
-          state.mergeTarget,
-          (value) => mutate(() => { state.mergeTarget = value; }),
-        ),
+        comboTrigger("merge", "Choose a branch to merge.", state.mergeTarget),
         ui.button({
           text: "Merge",
           size: "small",
@@ -854,6 +856,14 @@ module.exports = plugin.defineWindow((ctx) => {
           onPress: () => void doMerge(),
         }),
       ]),
+      state.comboOpen === "merge"
+        ? comboList(
+            locals.filter((b) => b.value !== st.branch),
+            state.mergeTarget,
+            st.branch,
+            (value) => mutate(() => { state.mergeTarget = value; }),
+          )
+        : null,
     ]);
   }
 
@@ -1441,10 +1451,20 @@ module.exports = plugin.defineWindow((ctx) => {
       body.push(
         state.finderBusy
           ? ui.shimmer("Searching…", { color: "text-weak" })
-          : ui.text(
-              "Looks for .git folders under this root. A pass searches as deep as it can in ~1 second; \"Search deeper\" continues where the budget stopped. Results stay cached for a minute.",
-              { size: 11, color: "text-weaker", wrap: true },
-            ),
+          : ui.col({ gap: 4 }, [
+              ui.text(
+                "Looks for .git folders under this root. A pass searches as deep as it can in ~1 second; \"Search deeper\" continues where the budget stopped. Results stay cached for a minute.",
+                { size: 11, color: "text-weaker", wrap: true },
+              ),
+              ui.button({
+                text: "Scan now",
+                size: "small",
+                variant: "outline",
+                disabled: busy,
+                help: "Walk this folder for .git repositories",
+                onPress: () => void runFinder(true),
+              }),
+            ]),
       );
     } else {
       const repos = out.repos || [];
