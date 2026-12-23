@@ -113,16 +113,24 @@ export function looksLikeRepo(dir: string): boolean {
   }
 }
 
+/** Yield to the event loop: the host's draw watchdog stops any plugin code
+ * that runs >250ms without awaiting, and a whole-tree walk can eat the entire
+ * budget in one synchronous burst. setImmediate keeps every other RPC (and
+ * the window's redraws) breathing mid-walk. */
+function breathe(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve))
+}
+
 /**
  * Searches `root` for git repositories, breadth-first, for at most `budgetMs`
  * of wall clock. A fresh call (resume !== true) discards any session for the
  * root; a resuming call continues the previous pass from its saved frontier and
  * reports cached: true while that session is within the TTL.
  */
-export function searchRepos(
+export async function searchRepos(
   root: string,
   opts: { resume?: boolean; budgetMs?: number; now?: () => number } = {},
-): RepoSearchOut {
+): Promise<RepoSearchOut> {
   const now = opts.now ?? Date.now
   const budget = opts.budgetMs ?? SEARCH_BUDGET_MS
   pruneSessions(now())
@@ -159,6 +167,7 @@ export function searchRepos(
       let index = 0
       for (; index < level.length; index++) {
         if (now() >= deadline) break
+        if (index % 8 === 0) await breathe()
         const entry = level[index]
         s.depthReached = Math.max(s.depthReached, entry.depth)
         let entries

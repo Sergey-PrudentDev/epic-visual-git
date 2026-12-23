@@ -742,49 +742,95 @@ module.exports = plugin.defineWindow((ctx) => {
       },
     });
   }
-  function comboList(options, selected, currentBranch, onPick) {
+  // The open combo list: pinned OUT OF FLOW below the trigger, so opening it
+  // never changes the card's height; opaque surface + border keep the lines
+  // under it hidden. Ten rows then a scroll (the filter narrows first), the
+  // ahead/behind counts beside each branch, and a cancel that abandons the
+  // pick entirely.
+  const COMBO_ROWS = 10;
+  const COMBO_ROW_H = 24;
+  function comboList(options, selected, currentBranch, onPick, onCancel) {
     const filter = branchFilterEditor.Text().trim().toLowerCase();
     const shown = filter
       ? options.filter((o) => o.value.toLowerCase().includes(filter))
       : options;
-    return ui.col({ gap: 4, w: COMBO_W }, [
-      ui.field({
-        editor: branchFilterEditor,
-        placeholder: "Filter branches…",
-        size: "small",
+    const byName = {};
+    for (const b of (state.branches && state.branches.local) || []) byName[b.name] = b;
+    for (const b of (state.branches && state.branches.remote) || []) {
+      if (!byName[b.name]) byName[b.name] = b;
+    }
+    return ui.col(
+      {
+        gap: 4,
         w: COMBO_W,
-      }),
-      ui.col(
-        { gap: 0, scrollY: true, maxH: 160, border: PALETTE.border, radius: 8 },
-        shown.length
-          ? shown.map((o) =>
-              ui.row(
-                {
-                  gap: 6,
-                  align: "center",
-                  px: 6,
-                  py: 3,
-                  hover: "surface-hover",
-                  fill: o.value === selected ? "surface-selected" : undefined,
-                  onPress: () => {
-                    mutate(() => {
-                      state.comboOpen = "";
-                      branchFilterEditor.SetText("");
-                    });
-                    onPick(o.value);
+        pin: { top: 32, left: 0 },
+        fill: "surface-2",
+        border: PALETTE.border,
+        radius: 8,
+        pad: 4,
+      },
+      [
+        ui.row({ gap: 6, align: "center" }, [
+          ui.field({
+            editor: branchFilterEditor,
+            placeholder: "Filter branches…",
+            size: "small",
+            grow: 1,
+          }),
+          ui.iconButton({
+            icon: "close",
+            label: "Cancel branch pick",
+            help: "Cancel — close without picking",
+            variant: "ghost",
+            size: "small",
+            onPress: () => {
+              mutate(() => {
+                state.comboOpen = "";
+                branchFilterEditor.SetText("");
+              });
+              onCancel();
+            },
+          }),
+        ]),
+        ui.col(
+          { gap: 0, scrollY: true, maxH: COMBO_ROWS * COMBO_ROW_H },
+          shown.length
+            ? shown.map((o) => {
+                const b = byName[o.value];
+                return ui.row(
+                  {
+                    gap: 6,
+                    align: "center",
+                    px: 6,
+                    py: 3,
+                    hover: "surface-hover",
+                    fill: o.value === selected ? "surface-selected" : undefined,
+                    onPress: () => {
+                      mutate(() => {
+                        state.comboOpen = "";
+                        branchFilterEditor.SetText("");
+                      });
+                      onPick(o.value);
+                    },
                   },
-                },
-                [
-                  ui.text(o.value, { mono: true, size: 12, truncate: true, grow: 1 }),
-                  o.value === currentBranch
-                    ? ui.text("current", { size: 10, color: PALETTE.accent })
-                    : null,
-                ],
-              ),
-            )
-          : [ui.text("No branches match", { size: 11, color: "text-weaker", px: 6, py: 4 })],
-      ),
-    ]);
+                  [
+                    ui.text(o.value, { mono: true, size: 12, truncate: true, grow: 1 }),
+                    b && b.ahead > 0
+                      ? ui.text(`+${b.ahead}`, { size: 10, tabular: true, color: PALETTE.green })
+                      : null,
+                    b && b.behind > 0
+                      ? ui.text(`-${b.behind}`, { size: 10, tabular: true, color: PALETTE.red })
+                      : null,
+                    o.value === currentBranch
+                      ? ui.text("current", { size: 10, color: PALETTE.accent })
+                      : null,
+                  ],
+                );
+              })
+            : [ui.text("No branches match", { size: 11, color: "text-weaker", px: 6, py: 4 })],
+        ),
+      ],
+    );
   }
 
   // The old window's Branch card, verbatim in structure: switch row, create
@@ -797,34 +843,40 @@ module.exports = plugin.defineWindow((ctx) => {
     const sub = (text) => ui.text(text, { size: 11, color: PALETTE.label, wrap: true });
     return card("branch", "Branch", null, [
       sub("Switch to another branch"),
-      ui.row({ gap: 6, align: "center" }, [
-        comboTrigger("switch", "Choose a branch.", state.switchSel),
-        ui.button({
-          text: "Switch",
-          size: "small",
-          variant: "outline",
-          disabled: busy || !state.switchSel,
-          loading: state.busy === "checkout",
-          help: "git switch - refuses if your uncommitted changes would be overwritten",
-          onPress: () => void doSwitch(false),
-        }),
-        ui.button({
-          text: "Force",
-          size: "small",
-          variant: "danger",
-          disabled: busy || !state.switchSel,
-          help: "git switch --discard-changes - destroys uncommitted changes",
-          onPress: () => void doSwitch(true),
-        }),
+      // Positioning parent: the trigger row is its only in-flow child, so the
+      // pinned list anchors right below the trigger and the card's height
+      // never changes when the list opens.
+      ui.col({ gap: 0 }, [
+        ui.row({ gap: 6, align: "center" }, [
+          comboTrigger("switch", "Choose a branch.", state.switchSel),
+          ui.button({
+            text: "Switch",
+            size: "small",
+            variant: "outline",
+            disabled: busy || !state.switchSel,
+            loading: state.busy === "checkout",
+            help: "git switch - refuses if your uncommitted changes would be overwritten",
+            onPress: () => void doSwitch(false),
+          }),
+          ui.button({
+            text: "Force",
+            size: "small",
+            variant: "danger",
+            disabled: busy || !state.switchSel,
+            help: "git switch --discard-changes - destroys uncommitted changes",
+            onPress: () => void doSwitch(true),
+          }),
+        ]),
+        state.comboOpen === "switch"
+          ? comboList(
+              locals,
+              state.switchSel,
+              st.branch,
+              (value) => mutate(() => { state.switchSel = value; }),
+              () => mutate(() => { state.switchSel = ""; }),
+            )
+          : null,
       ]),
-      state.comboOpen === "switch"
-        ? comboList(
-            locals,
-            state.switchSel,
-            st.branch,
-            (value) => mutate(() => { state.switchSel = value; }),
-          )
-        : null,
       sub(`Create a new branch from "${st.branch || "HEAD"}"`),
       ui.row({ gap: 6, align: "center" }, [
         ui.field({
@@ -844,26 +896,29 @@ module.exports = plugin.defineWindow((ctx) => {
         }),
       ]),
       sub(`Merge another branch into "${st.branch || "HEAD"}"`),
-      ui.row({ gap: 6, align: "center" }, [
-        comboTrigger("merge", "Choose a branch to merge.", state.mergeTarget),
-        ui.button({
-          text: "Merge",
-          size: "small",
-          variant: "outline",
-          disabled: busy || !state.mergeTarget,
-          loading: state.busy === "merge",
-          help: "git merge --no-edit - if files conflict, the merge stays open in this panel for you to resolve",
-          onPress: () => void doMerge(),
-        }),
+      ui.col({ gap: 0 }, [
+        ui.row({ gap: 6, align: "center" }, [
+          comboTrigger("merge", "Choose a branch to merge.", state.mergeTarget),
+          ui.button({
+            text: "Merge",
+            size: "small",
+            variant: "outline",
+            disabled: busy || !state.mergeTarget,
+            loading: state.busy === "merge",
+            help: "git merge --no-edit - if files conflict, the merge stays open in this panel for you to resolve",
+            onPress: () => void doMerge(),
+          }),
+        ]),
+        state.comboOpen === "merge"
+          ? comboList(
+              locals.filter((b) => b.value !== st.branch),
+              state.mergeTarget,
+              st.branch,
+              (value) => mutate(() => { state.mergeTarget = value; }),
+              () => mutate(() => { state.mergeTarget = ""; }),
+            )
+          : null,
       ]),
-      state.comboOpen === "merge"
-        ? comboList(
-            locals.filter((b) => b.value !== st.branch),
-            state.mergeTarget,
-            st.branch,
-            (value) => mutate(() => { state.mergeTarget = value; }),
-          )
-        : null,
     ]);
   }
 
@@ -1132,7 +1187,7 @@ module.exports = plugin.defineWindow((ctx) => {
         multiline: true,
         placeholder: "Commit message…",
         h: 72,
-        grow: 1,
+        w: "full",
       }),
       ui.row({ gap: 8, align: "center" }, [
         ui.checkbox({

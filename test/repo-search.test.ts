@@ -23,7 +23,7 @@ mk(Array.from({ length: MAX_DEPTH + 1 }, (_, i) => `x${i + 1}`).join("/") + "/re
 
 // ---- a zero-budget pass walks nothing and stays resumable ----
 {
-  const r = searchRepos(root, { budgetMs: 0 });
+  const r = await searchRepos(root, { budgetMs: 0 });
   assert.equal(r.done, false, "zero budget leaves the search unfinished");
   assert.equal(r.repos.length, 0, "zero budget finds nothing yet");
   assert.equal(r.cached, false, "a fresh call is never cached");
@@ -31,7 +31,7 @@ mk(Array.from({ length: MAX_DEPTH + 1 }, (_, i) => `x${i + 1}`).join("/") + "/re
 
 // ---- resuming completes the walk with correct hits ----
 {
-  const r = searchRepos(root, { resume: true, budgetMs: 10_000 });
+  const r = await searchRepos(root, { resume: true, budgetMs: 10_000 });
   assert.equal(r.done, true, "resume with a real budget finishes the walk");
   assert.equal(r.cached, true, "resuming an existing session reports cached");
   assert.deepEqual(
@@ -49,7 +49,7 @@ mk(Array.from({ length: MAX_DEPTH + 1 }, (_, i) => `x${i + 1}`).join("/") + "/re
 
 // ---- a fresh call re-walks and is not cached ----
 {
-  const r = searchRepos(root, { budgetMs: 10_000 });
+  const r = await searchRepos(root, { budgetMs: 10_000 });
   assert.equal(r.cached, false, "a non-resuming call starts a new session");
   assert.equal(r.done, true);
   assert.equal(r.repos.length, 3);
@@ -68,8 +68,8 @@ mk(Array.from({ length: MAX_DEPTH + 1 }, (_, i) => `x${i + 1}`).join("/") + "/re
   const root2 = mkdtempSync(join(tmpdir(), "gitc-repos-ttl-"));
   mkdirSync(join(root2, "r", ".git"), { recursive: true });
   const t0 = 1_800_000_000_000;
-  searchRepos(root2, { budgetMs: 10_000, now: () => t0 });
-  const later = searchRepos(root2, { resume: true, now: () => t0 + SEARCH_CACHE_TTL_MS + 1000 });
+  await searchRepos(root2, { budgetMs: 10_000, now: () => t0 });
+  const later = await searchRepos(root2, { resume: true, now: () => t0 + SEARCH_CACHE_TTL_MS + 1000 });
   assert.equal(later.cached, false, "a session older than the TTL is dropped and re-walked");
   assert.equal(later.done, true);
   assert.equal(later.repos.length, 1);
