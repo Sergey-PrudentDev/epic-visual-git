@@ -50,12 +50,12 @@ module.exports = plugin.defineWindow((ctx) => {
     log: null, // History commits once loaded
     logOpen: false,
     createOpen: false,
-    finderOpen: false, // the "Search subfolders…" card
     finderRoot: "", // folder being searched ("" follows the panel root)
     finderOut: null, // RepoSearchOut once loaded
     finderBusy: false,
     finderErr: "",
     finderPage: 0,
+    closed: {}, // per-card collapse state (the old window's collapsedCards)
     mergeTarget: "", // branch the Merge button joins into HEAD
     showHash: "", // commit whose file detail the history shows
     showOut: null, // ShowOut once loaded
@@ -218,7 +218,6 @@ module.exports = plugin.defineWindow((ctx) => {
         state.log = null;
         state.logOpen = false;
         state.createOpen = false;
-        state.finderOpen = false;
         state.finderRoot = "";
         state.finderOut = null;
         state.finderBusy = false;
@@ -486,18 +485,16 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   }
 
-  function toggleFinder() {
-    const open = !state.finderOpen;
+  // The finder card's head doubles as its toggle: opening it (re)searches with
+  // resume, so a fresh open inside the server TTL is served from cache.
+  function openFinderCard() {
     mutate(() => {
-      state.finderOpen = open;
-      if (open) {
-        state.finderRoot = "";
-        state.finderOut = null;
-        state.finderErr = "";
-        state.finderPage = 0;
-      }
+      state.finderRoot = "";
+      state.finderOut = null;
+      state.finderErr = "";
+      state.finderPage = 0;
     });
-    if (open) void runFinder(true);
+    void runFinder(true);
   }
 
   async function pickFinder(path) {
@@ -568,6 +565,54 @@ module.exports = plugin.defineWindow((ctx) => {
     return "status-warning";
   }
 
+  // The old window's GitHub-dark identity as literal colors: the 2.5.x Solid
+  // CSS forced this palette regardless of the host theme, and the Psychoscript
+  // contract accepts #RRGGBB literals where a semantic token would drift.
+  const PALETTE = {
+    accent: "#58a6ff",
+    green: "#3fb950",
+    red: "#f85149",
+    warn: "#d29922",
+    border: "#30363d",
+    hover: "#21262d",
+    label: "#8b949e",
+  };
+  const CREDIT = "Epic Visual Git — PrudentDev — https://PrudentDev.com";
+
+  function cardLabel(text) {
+    return ui.row({ gap: 6, align: "center" }, [
+      ui.col({ w: 3, h: 11, fill: PALETTE.accent, radius: 2 }),
+      ui.text(text.toUpperCase(), { size: 10, weight: "bold", color: PALETTE.label }),
+    ]);
+  }
+
+  // One old-window card: chevron head (collapsible like the Solid cards),
+  // uppercase gradient-bar label, optional right-slot controls, bordered body.
+  function card(key, label, headRight, children, onToggle) {
+    const closed = !!state.closed[key];
+    return ui.col({ gap: 8, border: PALETTE.border, radius: 12, pad: 11 }, [
+      ui.row(
+        {
+          gap: 7,
+          align: "center",
+          radius: 4,
+          onPress: () => {
+            const next = !state.closed[key];
+            mutate(() => { state.closed[key] = next; });
+            if (onToggle) onToggle(!next);
+          },
+        },
+        [
+          ui.text(closed ? "▸" : "▾", { size: 10, color: PALETTE.label }),
+          cardLabel(label),
+          ui.col({ grow: 1 }),
+          ...(headRight || []),
+        ],
+      ),
+      ...(closed ? [] : children),
+    ]);
+  }
+
   // --------------------------------------------------------------- view --
   function header(st, busy) {
     const tags = [];
@@ -577,6 +622,7 @@ module.exports = plugin.defineWindow((ctx) => {
     }
     const current = state.branches && state.branches.current ? state.branches.current : "";
     return ui.row({ gap: 6, align: "center" }, [
+      ui.icon("branch", { size: 14, color: PALETTE.accent }),
       // The branch picker: the select shows the checked-out branch and a pick
       // checks another out (the server refuses a dirty switch and says why).
       ui.select({
@@ -662,7 +708,7 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   function remoteRow(busy) {
-    return ui.col({ gap: 6, border: "border-weak", radius: 6, pad: 8 }, [
+    return ui.col({ gap: 6, border: PALETTE.border, radius: 12, pad: 11 }, [
       ui.text(
         "No remote yet. Paste the clone URL from your git hosting page — the server runs `git remote add origin` (or set-url when origin exists), and the Pull Request button needs one.",
         { size: 11, color: "text-weak", wrap: true },
@@ -806,14 +852,19 @@ module.exports = plugin.defineWindow((ctx) => {
     ]);
   }
 
-  function countsRow(st, busy) {
+  function countsText(st) {
+    return ui.text(
+      `Changes — ${st.staged} staged, ${st.unstaged} modified, ${st.untracked} untracked`,
+      { size: 11, color: PALETTE.label, grow: 1 },
+    );
+  }
+
+  // The Changes card head's right slot: bulk staging + the history toggle,
+  // exactly where the old window kept them.
+  function changesHeadRight(st, busy) {
     const stageable = st.files.filter(canStage).map((f) => f.path);
     const unstagable = st.files.filter(canUnstage).map((f) => f.path);
-    return ui.row({ gap: 6, align: "center", wrap: true }, [
-      ui.text(
-        `Changes — ${st.staged} staged, ${st.unstaged} modified, ${st.untracked} untracked`,
-        { size: 11, color: "text-weak", grow: 1 },
-      ),
+    return [
       stageable.length
         ? ui.button({
             text: "Stage all",
@@ -836,14 +887,14 @@ module.exports = plugin.defineWindow((ctx) => {
         text: state.logOpen ? "Hide history" : "History",
         size: "small",
         variant: "ghost",
-        disabled: busy || !st || !st.isRepo,
+        disabled: busy,
         onPress: () => {
           const open = !state.logOpen;
           mutate(() => { state.logOpen = open; });
           if (open) void refreshLog();
         },
       }),
-    ]);
+    ];
   }
 
   function fileRow(f, busy) {
@@ -911,7 +962,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const capped = st.files.length > FILE_ROW_CAP;
     const shown = capped ? st.files.slice(0, FILE_ROW_CAP) : st.files;
     return ui.col(
-      { gap: 0, scrollY: true, grow: 1, border: "border-weak", radius: 6 },
+      { gap: 0, scrollY: true, maxH: 320, border: PALETTE.border, radius: 8 },
       ui.each(
         shown,
         (f) => f.path,
@@ -985,7 +1036,7 @@ module.exports = plugin.defineWindow((ctx) => {
       body = ui.text(state.diffError, { size: 11, color: "status-danger", wrap: true });
     } else {
       body = ui.col(
-        { gap: 0, scrollY: true, scrollX: true, maxH: 300, border: "border-weak", radius: 6, pad: 6 },
+        { gap: 0, scrollY: true, scrollX: true, maxH: 300, border: PALETTE.border, radius: 8, pad: 6 },
         diffLines(),
       );
     }
@@ -1152,7 +1203,8 @@ module.exports = plugin.defineWindow((ctx) => {
     }
     return ui.col({ gap: 4 }, [
       ui.row({ gap: 6, align: "center" }, [
-        ui.text("History", { size: 11, weight: "semibold", color: "text-weak", grow: 1 }),
+        cardLabel("history"),
+        ui.col({ grow: 1 }),
         ui.iconButton({
           icon: "refresh",
           label: "Reload history",
@@ -1162,7 +1214,7 @@ module.exports = plugin.defineWindow((ctx) => {
           onPress: () => void refreshLog(),
         }),
       ]),
-      ui.col({ gap: 0, scrollY: true, maxH: 220, border: "border-weak", radius: 6 }, rows),
+      ui.col({ gap: 0, scrollY: true, maxH: 220, border: PALETTE.border, radius: 8 }, rows),
     ]);
   }
 
@@ -1182,23 +1234,10 @@ module.exports = plugin.defineWindow((ctx) => {
     ]);
   }
 
-  function finderRow(busy) {
-    return ui.row({ gap: 6, align: "center" }, [
-      ui.button({
-        text: state.finderOpen ? "Hide repository search" : "Search subfolders…",
-        size: "small",
-        variant: "ghost",
-        disabled: busy || state.finderBusy,
-        onPress: () => toggleFinder(),
-      }),
-    ]);
-  }
-
   function finderCard(busy) {
     const root = state.finderRoot || state.root || state.directory;
     const out = state.finderOut;
     const head = [
-      ui.text(root, { mono: true, size: 11, color: "text-weak", truncate: true, grow: 1, help: root }),
       ui.button({
         text: "↑",
         size: "small",
@@ -1225,16 +1264,12 @@ module.exports = plugin.defineWindow((ctx) => {
             },
           })
         : null,
-      ui.iconButton({
-        icon: "close",
-        label: "Close search",
-        help: "Close the search card",
-        variant: "ghost",
-        size: "small",
-        onPress: () => mutate(() => { state.finderOpen = false; }),
-      }),
     ];
-    const body = [];
+    const body = [
+      ui.row({ gap: 6, align: "center" }, [
+        ui.text(root, { mono: true, size: 11, color: PALETTE.label, truncate: true, grow: 1, help: root }),
+      ]),
+    ];
     if (state.finderErr) {
       body.push(ui.text(state.finderErr, { size: 11, color: "status-danger", wrap: true }));
     }
@@ -1262,13 +1297,13 @@ module.exports = plugin.defineWindow((ctx) => {
         const slice = repos.slice(page * FINDER_PAGE, page * FINDER_PAGE + FINDER_PAGE);
         body.push(
           ui.col(
-            { gap: 0, border: "border-weak", radius: 6 },
+            { gap: 0, border: PALETTE.border, radius: 8 },
             slice.map((hit) =>
               ui.row({ gap: 6, align: "center", px: 6, py: 3, hover: "surface-hover" }, [
                 ui.text(hit.rel, { mono: true, size: 12, truncate: true, grow: 1, help: hit.path }),
                 ui.text(String(hit.depth), { size: 10, color: "text-weaker", w: 14 }),
                 samePath(hit.path, state.root)
-                  ? ui.text("✓ root", { size: 10, color: "status-success" })
+                  ? ui.text("✓ root", { size: 10, color: PALETTE.accent })
                   : ui.button({
                       text: "Select",
                       size: "small",
@@ -1327,10 +1362,9 @@ module.exports = plugin.defineWindow((ctx) => {
         ]),
       );
     }
-    return ui.col({ gap: 6, border: "border-weak", radius: 6, pad: 8 }, [
-      ui.row({ gap: 6, align: "center" }, head),
-      ...body,
-    ]);
+    return card("finder", "Search subfolders…", head, body, (open) => {
+      if (open) openFinderCard();
+    });
   }
 
   function build() {
@@ -1341,29 +1375,30 @@ module.exports = plugin.defineWindow((ctx) => {
     if (st && st.isRepo && state.root && !samePath(state.root, state.directory)) {
       children.push(rootOverrideRow());
     }
-    children.push(ui.divider());
     if (st && st.merging) children.push(mergeBanner(busy));
     if (state.loadError && !st) children.push(loadErrorRow());
     if (!st && !state.loadError) {
       children.push(ui.shimmer("Reading repository…", { color: "text-weak" }));
     }
-    if (st && !st.isRepo) children.push(initState(busy));
+    if (st && !st.isRepo) children.push(card("init", "Repository", null, [initState(busy)]));
     if (st && st.isRepo) {
-      children.push(syncRow(st, busy));
-      if (!st.remotes.length) children.push(remoteRow(busy));
-      children.push(countsRow(st, busy));
-      children.push(fileList(st, busy));
-      if (state.diffPath) children.push(diffSection());
-      if (state.logOpen) children.push(historySection(busy));
-      children.push(ui.divider());
-      children.push(commitRow(busy, st));
+      children.push(
+        card("sync", "Sync", null, [syncRow(st, busy), st.remotes.length ? null : remoteRow(busy)]),
+      );
+      children.push(
+        card("changes", "Changes", changesHeadRight(st, busy), [
+          countsText(st),
+          fileList(st, busy),
+          state.diffPath ? diffSection() : null,
+          state.logOpen ? historySection(busy) : null,
+        ]),
+      );
+      children.push(card("commit", "Commit", null, [commitRow(busy, st)]));
     }
-    if (st) {
-      children.push(finderRow(busy));
-      if (state.finderOpen) children.push(finderCard(busy));
-    }
+    children.push(finderCard(busy));
     if (state.lastOp) children.push(opRow());
-    return ui.col({ pad: 10, gap: 8, h: "full" }, children);
+    children.push(ui.text(CREDIT, { size: 10, color: PALETTE.label }));
+    return ui.col({ pad: 10, gap: 10, scrollY: true, grow: 1 }, children);
   }
 
   // ------------------------------------------------------- registration --
