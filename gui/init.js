@@ -85,6 +85,10 @@ module.exports = plugin.defineWindow((ctx) => {
   // redraw; bindQuiet collapses the bind->refresh settle into ONE as well.
   let fireTimer = null;
   let bindQuiet = false;
+  // Renders since this generation started; folded into build diag lines so
+  // the host's redraw pressure stays visible without spending an RPC per
+  // render (see the render() note).
+  let renderCount = 0;
   function fire() {
     if (fireTimer !== null || disposed || bindQuiet) return;
     fireTimer = setTimeout(() => {
@@ -1752,14 +1756,17 @@ module.exports = plugin.defineWindow((ctx) => {
     width: 400,
     render(view, props) {
       phase("render");
-      // Span pairs for the Psychoscript VM's 250ms synchronous-execution
-      // budget: a kill mid-span leaves a start line with NO end line in the
-      // diag file, naming the span that died. Post-hoc measurements alone
-      // cannot see a kill - the killed span never reaches its own report.
-      diag("span:render-start", 0, props.sessionId);
+      // Build spans only. The render-span pair cost 2 diag RPCs per render,
+      // and the host re-renders in bursts (~30 calls in 138ms across one
+      // session switch, measured) - ~60 fire-and-forget RPC tasks queued
+      // inside the interpreted VM per switch, in the very burst being
+      // measured. 3772 paired render samples and 0-2ms builds say renders
+      // and builds are milliseconds; the instrumentation was the largest
+      // task source in the kill window, not the fix for it. A kill now shows
+      // as an orphaned span:build-start (or plain silence) in the diag file.
+      renderCount++;
       ensure(props.sessionId, props.directory, false);
       const key = `${props.sessionId}|${version.Version()}|${commitEditor.Version()}|${branchCreateEditor.Version()}|${remoteEditor.Version()}|${branchFilterEditor.Version()}`;
-      diag("span:render-end", 0, props.sessionId);
       return view.Memo(
         "root",
         key,
@@ -1768,7 +1775,7 @@ module.exports = plugin.defineWindow((ctx) => {
           diag("span:build-start", 0, state.sessionId);
           const tree = build();
           const ms = perfNow() - t0;
-          diag("span:build-end", ms, state.sessionId);
+          diag("span:build-end", ms, `${state.sessionId} r${renderCount}`);
           return tree;
         },
       );
