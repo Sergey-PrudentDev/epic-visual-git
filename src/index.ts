@@ -34,6 +34,34 @@ const pingLedgerPath = () => join(dataDir(), "git-control-pings.json")
 // in this file that can be read without the host's stack.
 const diagPath = () => join(dataDir(), "git-control-diag.jsonl")
 
+// Heartbeat twin of the GUI's: this runtime's own 50ms tick gaps name blocks
+// here (the synchronous repo walk used to be one). A boot line per load makes
+// duplicate heartbeats from watcher reloads visible instead of confusing.
+let lastTickServer = Date.now()
+setInterval(() => {
+  const now = Date.now()
+  const gap = now - lastTickServer
+  lastTickServer = now
+  if (gap >= 250) {
+    try {
+      appendFileSync(
+        diagPath(),
+        JSON.stringify({ at: new Date().toISOString(), event: "stall-server", ms: gap, detail: "" }) + "\n",
+      )
+    } catch {
+      // never fail over a diagnostic
+    }
+  }
+}, 50)
+try {
+  appendFileSync(
+    diagPath(),
+    JSON.stringify({ at: new Date().toISOString(), event: "boot-server", ms: 0, detail: "" }) + "\n",
+  )
+} catch {
+  // never fail over a diagnostic
+}
+
 const surfaceLedger: Record<string, number> = {}
 
 function recordPing(surface: string): void {

@@ -86,7 +86,10 @@ module.exports = plugin.defineWindow((ctx) => {
     if (fireTimer !== null || disposed) return;
     fireTimer = setTimeout(() => {
       fireTimer = null;
-      if (!disposed) version.Fire();
+      if (!disposed) {
+        phase("fire");
+        version.Fire();
+      }
     }, 16);
   }
   function mutate(fn) {
@@ -142,6 +145,22 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   }
 
+  // Heartbeat: the draw watchdog's target runtime is this one, so a gap in our
+  // own 50ms tick IS the block - and the phase entered last names it (or,
+  // with no stall record at all, proves the stall happens outside plugin code
+  // entirely). Phase markers are free: one string assignment per boundary.
+  let lastPhase = "start";
+  let lastTick = perfNow();
+  function phase(name) {
+    lastPhase = name;
+  }
+  const heartbeat = setInterval(() => {
+    const now = perfNow();
+    const gap = now - lastTick;
+    lastTick = now;
+    if (gap >= 250 && !disposed) diag("stall", gap, lastPhase);
+  }, 50);
+
   // The server is the single source of truth for the panel's rooted
   // repository (the subfolder choice repoSelect writes as a session
   // instruction entry), so adopt it here; the session folder is the fallback.
@@ -163,8 +182,10 @@ module.exports = plugin.defineWindow((ctx) => {
       return;
     }
     refreshing = true;
+    phase("status-rpc");
     try {
       const status = await call("status", {});
+      phase("status-done");
       if (!disposed) {
         // The overridden repository ITSELF answered not-a-repo — it truly
         // vanished: fall back to the workspace and drop the server-side
@@ -239,6 +260,7 @@ module.exports = plugin.defineWindow((ctx) => {
       state.sessionId !== sessionId || state.directory !== (directory || "");
     if (!changed && !force) return;
     if (changed) {
+      diag("bind", 0, `${sessionId}|${directory || ""}`);
       assign(() => {
         state.sessionId = sessionId;
         state.directory = directory || "";
@@ -1621,6 +1643,7 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   function build() {
+    phase("build");
     const st = state.status;
     const busy = state.busy !== "";
     const children = [header(st, busy)];
@@ -1672,6 +1695,7 @@ module.exports = plugin.defineWindow((ctx) => {
     children.push(finderCard(busy));
     if (state.lastOp) children.push(opRow());
     children.push(ui.text(CREDIT, { size: 10, color: PALETTE.label }));
+    phase("built");
     return ui.col({ pad: 10, gap: 10, scrollY: true, grow: 1 }, children);
   }
 
@@ -1703,6 +1727,7 @@ module.exports = plugin.defineWindow((ctx) => {
     icon: "branch",
     width: 400,
     render(view, props) {
+      phase("render");
       ensure(props.sessionId, props.directory, false);
       return view.Memo(
         "root",
@@ -1746,6 +1771,7 @@ module.exports = plugin.defineWindow((ctx) => {
     }),
     ctx.Disposing.Connect(() => {
       disposed = true;
+      clearInterval(heartbeat);
       for (const connection of connections) connection.Disconnect();
     }),
   ];
