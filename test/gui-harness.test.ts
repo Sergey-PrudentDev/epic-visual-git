@@ -144,6 +144,23 @@ const finderOut = renderPanel(
 assert.match(finderOut.text, /Search subfolders/, "the subfolder search card renders its title");
 assert.match(finderOut.text, /Looks for \.git folders|Searching…|None found/, "the card shows its idle, searching or result state");
 
+// (b2b) the branch combobox renders with accessor-shaped props: passing an
+// INVOKED value (value={sel()} instead of value={sel}) is exactly the
+// "i.value is not a function" panel crash the combobox shipped with once —
+// this render pins the contract so the mistake cannot ship silently again
+const comboOut = renderPanel(
+  (harness as { BranchCombo: (props: unknown) => unknown }).BranchCombo,
+  {
+    placeholder: "Choose a branch…",
+    value: () => "release/2026-12",
+    onPick: () => {},
+    local: () => [{ name: "main", current: true }],
+    remote: () => [{ name: "origin/release/2026-12" }],
+  },
+);
+assert.ok(comboOut.text.includes("release/2026-12"), "the combobox trigger shows the picked value");
+assert.ok(!comboOut.text.includes("Choose a branch"), "the placeholder yields to a picked value");
+
 // (b3) upward-navigation path helpers (the breadcrumb's climb toward the project root)
 assert.equal(pathParent("C:\\Users\\a"), "C:\\Users", "windows: strip last segment");
 assert.equal(pathParent("C:\\a"), "C:\\", "windows: parent of a top-level folder is the drive root");

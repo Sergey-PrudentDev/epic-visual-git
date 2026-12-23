@@ -1182,7 +1182,7 @@ export default Plugin.define({
                   </button>
                   <div class="ggc-sub">Switch to another branch</div>
                   <div class="ggc-row">
-                    <BranchCombo placeholder="Choose a branch…" value={switchSel()} onPick={(n) => setSwitchSel(n)} local={() => branches().local} remote={() => branches().remote} />
+                    <BranchCombo placeholder="Choose a branch…" value={switchSel} onPick={(n) => setSwitchSel(n)} local={() => branches().local} remote={() => branches().remote} />
                     <button
                       class="ggc-btn"
                       disabled={busy() || switchSel() === ""}
@@ -1224,7 +1224,7 @@ export default Plugin.define({
                   </div>
                   <div class="ggc-sub">Merge another branch into “{s().branch ?? "HEAD"}”</div>
                   <div class="ggc-row">
-                    <BranchCombo placeholder="Choose a branch to merge…" value={mergeSel()} onPick={(n) => setMergeSel(n)} local={() => branches().local} remote={() => branches().remote} excludeCurrent />
+                    <BranchCombo placeholder="Choose a branch to merge…" value={mergeSel} onPick={(n) => setMergeSel(n)} local={() => branches().local} remote={() => branches().remote} excludeCurrent />
                     <button
                       class="ggc-btn"
                       disabled={busy() || mergeSel() === ""}
