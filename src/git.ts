@@ -660,3 +660,16 @@ export async function checkoutFile(cwd: string, hash: string, path: string, sign
   if (exists.code !== 0) return { ok: false, output: `${path} does not exist in commit ${full.slice(0, 8)}` }
   return operate(cwd, ["restore", `--source=${full}`, "--", path], signal)
 }
+
+/**
+ * Discards one tracked file's uncommitted changes (index and worktree) by
+ * restoring it from HEAD — `git checkout HEAD -- path`. This is the per-file
+ * undo for panel operations like checkoutFile: a history checkout lands as a
+ * pending change, and this puts the file back exactly as HEAD has it. The GUI
+ * only offers it for files that exist in HEAD, so untracked paths are never
+ * touched here (deleting a new file is a different intent).
+ */
+export async function discardFile(cwd: string, path: string, signal?: AbortSignal): Promise<OperateOut> {
+  if (!path) return { ok: false, output: "discard requires a file path" }
+  return operate(cwd, ["checkout", "HEAD", "--", path], signal)
+}

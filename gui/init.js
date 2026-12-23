@@ -33,6 +33,7 @@ module.exports = plugin.defineWindow((ctx) => {
   const commitEditor = ctx.CreateEditor("");
   const branchCreateEditor = ctx.CreateEditor("");
   const remoteEditor = ctx.CreateEditor("");
+  const branchFilterEditor = ctx.CreateEditor("");
   const state = {
     sessionId: "",
     directory: "", // the session's workspace folder
@@ -55,6 +56,8 @@ module.exports = plugin.defineWindow((ctx) => {
     finderErr: "",
     finderPage: 0,
     closed: {}, // per-card collapse state (the old window's collapsedCards)
+    comboOpen: "", // which branch combo's inline list is open ("switch"|"merge")
+    armedDiscard: "", // file whose Discard button awaits its confirm click
     mergeTarget: "", // branch the Merge button joins into HEAD
     showHash: "", // commit whose file detail the history shows
     showOut: null, // ShowOut once loaded
@@ -72,9 +75,22 @@ module.exports = plugin.defineWindow((ctx) => {
   function assign(fn) {
     fn();
   }
+  // The redraw signal, coalesced: an operation mutates state several times in
+  // one tick (busy on, result, busy off, refreshes landing), and a full-tree
+  // rebuild per Fire is exactly what trips the host's 250ms draw watchdog.
+  // Mutations within the same tick now produce ONE redraw.
+  let fireQueued = false;
+  function fire() {
+    if (fireQueued || disposed) return;
+    fireQueued = true;
+    Promise.resolve().then(() => {
+      fireQueued = false;
+      if (!disposed) version.Fire();
+    });
+  }
   function mutate(fn) {
     fn();
-    version.Fire();
+    fire();
   }
 
   // ------------------------------------------------------------------ rpc --
@@ -223,6 +239,9 @@ module.exports = plugin.defineWindow((ctx) => {
         state.finderErr = "";
         state.finderPage = 0;
         state.mergeTarget = "";
+        state.comboOpen = "";
+        state.armedDiscard = "";
+        branchFilterEditor.SetText("");
         state.showHash = "";
         state.showOut = null;
         state.showLoading = false;
@@ -269,7 +288,10 @@ module.exports = plugin.defineWindow((ctx) => {
       return null;
     } finally {
       if (!disposed) {
-        mutate(() => { state.busy = ""; });
+        mutate(() => {
+          state.busy = "";
+          state.armedDiscard = "";
+        });
         queueRefresh();
         // A checkout moves the picker; a commit or revert moves the history.
         void refreshBranches();
@@ -688,6 +710,75 @@ module.exports = plugin.defineWindow((ctx) => {
     if (out && out.ok !== false && !disposed) mutate(() => { state.switchSel = ""; });
   }
 
+  // The old window's BranchCombo, rebuilt for host primitives. The host's
+  // ui.select popup anchors away from its row and has no search, so the combo
+  // is inline instead: a trigger opens a bordered, filterable list directly
+  // under it. The filter is a real editor, so its Version is in the panel's
+  // memo key and the list narrows as Serge types.
+  function branchCombo(kind, st, placeholder, options, selected, onPick) {
+    const open = state.comboOpen === kind;
+    const filter = branchFilterEditor.Text().trim().toLowerCase();
+    const shown = filter
+      ? options.filter((o) => o.value.toLowerCase().includes(filter))
+      : options;
+    const trigger = ui.row({ gap: 6, align: "center", grow: 1 }, [
+      ui.button({
+        text: selected || placeholder,
+        size: "small",
+        variant: "outline",
+        grow: 1,
+        disabled: state.busy !== "",
+        onPress: () => {
+          mutate(() => {
+            state.comboOpen = open ? "" : kind;
+            if (!open) branchFilterEditor.SetText("");
+          });
+        },
+      }),
+      ui.text(open ? "▴" : "▾", { size: 10, color: PALETTE.label }),
+    ]);
+    if (!open) return trigger;
+    return ui.col({ gap: 4 }, [
+      trigger,
+      ui.field({
+        editor: branchFilterEditor,
+        placeholder: "Filter branches…",
+        size: "small",
+        grow: 1,
+      }),
+      ui.col(
+        { gap: 0, scrollY: true, maxH: 160, border: PALETTE.border, radius: 8 },
+        shown.length
+          ? shown.map((o) =>
+              ui.row(
+                {
+                  gap: 6,
+                  align: "center",
+                  px: 6,
+                  py: 3,
+                  hover: "surface-hover",
+                  fill: o.value === selected ? "surface-selected" : undefined,
+                  onPress: () => {
+                    mutate(() => {
+                      state.comboOpen = "";
+                      branchFilterEditor.SetText("");
+                    });
+                    onPick(o.value);
+                  },
+                },
+                [
+                  ui.text(o.value, { mono: true, size: 12, truncate: true, grow: 1 }),
+                  o.value === st.branch
+                    ? ui.text("current", { size: 10, color: PALETTE.accent })
+                    : null,
+                ],
+              ),
+            )
+          : [ui.text("No branches match", { size: 11, color: "text-weaker", px: 6, py: 4 })],
+      ),
+    ]);
+  }
+
   // The old window's Branch card, verbatim in structure: switch row, create
   // row, merge row, each with its own sub-line naming what it does.
   function branchCard(st, busy) {
@@ -699,14 +790,14 @@ module.exports = plugin.defineWindow((ctx) => {
     return card("branch", "Branch", null, [
       sub("Switch to another branch"),
       ui.row({ gap: 6, align: "center" }, [
-        ui.select({
-          value: state.switchSel,
-          placeholder: "Choose a branch.",
-          options: locals,
-          disabled: busy,
-          grow: 1,
-          onChange: (event) => mutate(() => { state.switchSel = event.value || ""; }),
-        }),
+        branchCombo(
+          "switch",
+          st,
+          "Choose a branch.",
+          locals,
+          state.switchSel,
+          (value) => mutate(() => { state.switchSel = value; }),
+        ),
         ui.button({
           text: "Switch",
           size: "small",
@@ -745,14 +836,14 @@ module.exports = plugin.defineWindow((ctx) => {
       ]),
       sub(`Merge another branch into "${st.branch || "HEAD"}"`),
       ui.row({ gap: 6, align: "center" }, [
-        ui.select({
-          value: state.mergeTarget,
-          placeholder: "Choose a branch to merge.",
-          options: locals.filter((b) => b.value !== st.branch),
-          disabled: busy,
-          grow: 1,
-          onChange: (event) => mutate(() => { state.mergeTarget = event.value || ""; }),
-        }),
+        branchCombo(
+          "merge",
+          st,
+          "Choose a branch to merge.",
+          locals.filter((b) => b.value !== st.branch),
+          state.mergeTarget,
+          (value) => mutate(() => { state.mergeTarget = value; }),
+        ),
         ui.button({
           text: "Merge",
           size: "small",
@@ -1031,6 +1122,7 @@ module.exports = plugin.defineWindow((ctx) => {
         multiline: true,
         placeholder: "Commit message…",
         h: 72,
+        grow: 1,
       }),
       ui.row({ gap: 8, align: "center" }, [
         ui.checkbox({
@@ -1074,7 +1166,9 @@ module.exports = plugin.defineWindow((ctx) => {
   // The inline diff under the list: colored unified-diff text, the old
   // window's signature view. The host's ui.diffView wants structured hunks;
   // raw git output colored per line keeps parity today with no parsing risk.
-  function diffSection() {
+  // The header carries the per-file undo: Discard restores the file from
+  // HEAD (armed first, because it destroys uncommitted work).
+  function diffSection(st, busy) {
     let body;
     if (state.diffLoading) {
       body = ui.shimmer("Reading diff…", { color: "text-weak" });
@@ -1086,6 +1180,10 @@ module.exports = plugin.defineWindow((ctx) => {
         diffLines(),
       );
     }
+    const file = st && st.files.find((f) => f.path === state.diffPath);
+    const differsFromHead =
+      file && !isUntracked(file) && (file.index !== "" || file.worktree !== "");
+    const armed = state.armedDiscard === state.diffPath;
     return ui.col({ gap: 6 }, [
       ui.row({ gap: 6, align: "center" }, [
         ui.text(state.diffPath, {
@@ -1096,6 +1194,26 @@ module.exports = plugin.defineWindow((ctx) => {
           grow: 1,
           help: state.diffPath,
         }),
+        differsFromHead
+          ? ui.button({
+              text: armed ? "Confirm discard?" : "Discard",
+              size: "small",
+              variant: armed ? "danger" : "outline",
+              disabled: busy,
+              help: "Restore this file from HEAD, discarding its uncommitted changes — the per-file undo for checkouts",
+              onPress: () => {
+                if (!armed) {
+                  mutate(() => { state.armedDiscard = state.diffPath; });
+                  return;
+                }
+                void run(
+                  "discard",
+                  { path: state.diffPath },
+                  () => `Discarded changes to ${state.diffPath}`,
+                );
+              },
+            })
+          : null,
         ui.iconButton({
           icon: "close",
           label: "Close diff",
@@ -1193,6 +1311,10 @@ module.exports = plugin.defineWindow((ctx) => {
 
   // The file detail under an opened history row: every file the commit
   // touched, with a per-file Checkout that restores it from that commit.
+  // Capped like the diff pane: a sweeping commit (a rename across the whole
+  // tree) must never build thousands of rows in one draw — that is what the
+  // host's 250ms watchdog stops.
+  const SHOW_FILE_CAP = 200;
   function historyDetail() {
     let body;
     if (state.showLoading) {
@@ -1200,7 +1322,9 @@ module.exports = plugin.defineWindow((ctx) => {
     } else if (state.showErr) {
       body = ui.text(state.showErr, { size: 11, color: "status-danger", wrap: true });
     } else if (state.showOut) {
-      const files = state.showOut.files || [];
+      const all = state.showOut.files || [];
+      const capped = all.length > SHOW_FILE_CAP;
+      const files = capped ? all.slice(0, SHOW_FILE_CAP) : all;
       body = files.length
         ? ui.col(
             { gap: 0, scrollY: true, maxH: 160, border: PALETTE.border, radius: 6 },
@@ -1214,7 +1338,7 @@ module.exports = plugin.defineWindow((ctx) => {
                   size: "small",
                   variant: "ghost",
                   disabled: state.busy !== "",
-                  help: `Restore this file from ${state.showHash.slice(0, 7)}`,
+                  help: `Restore this file from ${state.showHash.slice(0, 7)} — refuses if the file has uncommitted changes`,
                   onPress: () =>
                     void run(
                       "checkoutFile",
@@ -1224,6 +1348,12 @@ module.exports = plugin.defineWindow((ctx) => {
                 }),
               ]),
             ),
+            capped
+              ? ui.text(
+                  `… ${all.length - SHOW_FILE_CAP} more files not shown`,
+                  { size: 11, color: "text-weaker", px: 6, py: 3, wrap: true },
+                )
+              : null,
           )
         : ui.text("No files in this commit", { size: 11, color: "text-weaker" });
     } else {
@@ -1425,7 +1555,7 @@ module.exports = plugin.defineWindow((ctx) => {
         card("changes", changesLabel(st), null, [
           stageRow(st, busy),
           fileList(st, busy),
-          state.diffPath ? diffSection() : null,
+          state.diffPath ? diffSection(st, busy) : null,
           ui.divider(),
           commitRow(busy, st),
         ]),
@@ -1487,7 +1617,7 @@ module.exports = plugin.defineWindow((ctx) => {
       ensure(props.sessionId, props.directory, false);
       return view.Memo(
         "root",
-        `${props.sessionId}|${version.Version()}|${commitEditor.Version()}|${branchCreateEditor.Version()}|${remoteEditor.Version()}`,
+        `${props.sessionId}|${version.Version()}|${commitEditor.Version()}|${branchCreateEditor.Version()}|${remoteEditor.Version()}|${branchFilterEditor.Version()}`,
         () => build(),
       );
     },

@@ -244,6 +244,13 @@ export default Plugin.define({
         return mutate(input as AnyInput, c, () => g.checkoutFile(dir(input as AnyInput, c), hash!, path!, c.signal))
       },
 
+      discard: async (input, context) => {
+        const c = context as HandlerContext
+        const path = (input as { path?: string }).path ?? ""
+        if (!path) return c.error("failed", "discard requires a file path")
+        return mutate(input as AnyInput, c, () => g.discardFile(dir(input as AnyInput, c), path, c.signal))
+      },
+
       // Surface liveness beacon (see the ledger above). Fire-and-forget from the
       // GUI/TUI parts; never fails the caller.
       ping: async (input) => {
