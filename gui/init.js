@@ -77,13 +77,16 @@ module.exports = plugin.defineWindow((ctx) => {
   }
   // The redraw signal, coalesced to one per ~frame. Switching sessions fires
   // ensure+focus+routed-changed at once, and every operation mutates state
-  // several times (busy on, result, busy off, status/branches/history
-  // landing on separate ticks) — a full-tree rebuild per Fire is what trips
-  // the host's 250ms draw watchdog when it processes them back-to-back. A
-  // 16ms window collapses a whole burst into ONE redraw.
+  // several times (busy on, result, busy off, status/branches/history landing
+  // on separate ticks) — a full-tree rebuild per Fire is what trips the
+  // Psychoscript VM's 250ms synchronous-execution budget (the Rust host kills
+  // any script span that runs that long without awaiting, and halts the
+  // script until Reload). A 16ms window collapses a whole burst into ONE
+  // redraw; bindQuiet collapses the bind->refresh settle into ONE as well.
   let fireTimer = null;
+  let bindQuiet = false;
   function fire() {
-    if (fireTimer !== null || disposed) return;
+    if (fireTimer !== null || disposed || bindQuiet) return;
     fireTimer = setTimeout(() => {
       fireTimer = null;
       if (!disposed) {
@@ -128,13 +131,13 @@ module.exports = plugin.defineWindow((ctx) => {
     call("ping", { surface: "gui" }).catch(() => {});
   }
 
-  // Flight recorder: the host's draw watchdog stops the panel when one
-  // synchronous task passes 250ms, and which task that is cannot be seen from
-  // the panel side. Every phase above the noise floor is appended to the
-  // server's diag file (next to the ping ledger), so the next occurrence
-  // leaves evidence to read instead of guesses to chase.
-  const DIAG_BUILD_MS = 80;
-  const DIAG_RPC_MS = 400;
+  // Flight recorder: the Psychoscript VM host kills any synchronous script
+  // span that passes 250ms ("The program ran longer than 250ms without
+  // awaiting") and halts the script until Reload - a killed span never gets
+  // to report itself, so the recorder writes PRE-span lines (span:*-start)
+  // that survive the kill: a start with no end names the killed span in the
+  // server's diag file. Slow RPC round-trips are recorded here too.
+  const DIAG_RPC_MS = 200;
   const perfNow =
     typeof performance !== "undefined" && performance.now ? () => performance.now() : () => Date.now();
   function diag(event, ms, detail) {
@@ -145,10 +148,10 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   }
 
-  // Heartbeat: the draw watchdog's target runtime is this one, so a gap in our
-  // own 50ms tick IS the block - and the phase entered last names it (or,
-  // with no stall record at all, proves the stall happens outside plugin code
-  // entirely). Phase markers are free: one string assignment per boundary.
+  // Heartbeat: a gap in this 50ms tick names a block in this runtime that
+  // COMPLETED before the tick resumed. A VM kill suspends the script outright,
+  // so that case shows as silence here plus an orphaned span:*-start line, not
+  // as a gap; the hb-gui line at init proves the timer exists at all.
   let lastPhase = "start";
   let lastTick = perfNow();
   function phase(name) {
@@ -213,6 +216,10 @@ module.exports = plugin.defineWindow((ctx) => {
       if (!disposed) assign(() => { state.loadError = err.message || String(err); });
     } finally {
       refreshing = false;
+      // The settle is over. The queued loop's version.Fire() right after
+      // this point is the ONE redraw showing bind + status + branches + log
+      // together; fire() was suppressed (bindQuiet) until now.
+      bindQuiet = false;
     }
   }
 
@@ -272,6 +279,10 @@ module.exports = plugin.defineWindow((ctx) => {
     if (!changed && !force) return;
     if (changed) {
       diag("bind", 0, `${sessionId}|${directory || ""}`);
+      // Nothing redraws until the settle below fires once: bind + status +
+      // branches + log landing back-to-back was three or four full-tree
+      // rebuilds in one host frame, each a synchronous span in the VM.
+      bindQuiet = true;
       assign(() => {
         state.sessionId = sessionId;
         state.directory = directory || "";
@@ -1190,10 +1201,12 @@ module.exports = plugin.defineWindow((ctx) => {
     );
   }
 
-  // Same watchdog insurance as the diff pane: a pathological working tree
-  // (thousands of changed files) must never render row-per-file. Bulk staging
-  // is unaffected — it passes every path to the server, not the rendered rows.
-  const FILE_ROW_CAP = 300;
+  // Same insurance as the diff pane, sized for the Psychoscript VM: the host
+  // builds the whole tree synchronously inside its 250ms execution budget,
+  // and 300 rows x ~6 nodes was a ~2000-node span per rebuild. 80 rows keep
+  // the worst case far under budget; the overflow row tells the truth about
+  // the rest, and bulk staging passes every path to the server regardless.
+  const FILE_ROW_CAP = 80;
   function fileList(st, busy) {
     if (!st.files.length) {
       // The old window's centered green pill.
@@ -1739,15 +1752,23 @@ module.exports = plugin.defineWindow((ctx) => {
     width: 400,
     render(view, props) {
       phase("render");
+      // Span pairs for the Psychoscript VM's 250ms synchronous-execution
+      // budget: a kill mid-span leaves a start line with NO end line in the
+      // diag file, naming the span that died. Post-hoc measurements alone
+      // cannot see a kill - the killed span never reaches its own report.
+      diag("span:render-start", 0, props.sessionId);
       ensure(props.sessionId, props.directory, false);
+      const key = `${props.sessionId}|${version.Version()}|${commitEditor.Version()}|${branchCreateEditor.Version()}|${remoteEditor.Version()}|${branchFilterEditor.Version()}`;
+      diag("span:render-end", 0, props.sessionId);
       return view.Memo(
         "root",
-        `${props.sessionId}|${version.Version()}|${commitEditor.Version()}|${branchCreateEditor.Version()}|${remoteEditor.Version()}|${branchFilterEditor.Version()}`,
+        key,
         () => {
           const t0 = perfNow();
+          diag("span:build-start", 0, state.sessionId);
           const tree = build();
           const ms = perfNow() - t0;
-          if (ms >= DIAG_BUILD_MS) diag("build", ms, state.sessionId);
+          diag("span:build-end", ms, state.sessionId);
           return tree;
         },
       );
