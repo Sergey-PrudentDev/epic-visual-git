@@ -15,6 +15,9 @@ function realPath(display: string): string {
 
 const CSS = `
 .ggc{display:flex;flex-direction:column;gap:12px;font-size:13px;line-height:1.45;padding:12px 14px}
+.ggc-root{height:100%;overflow-y:auto;overscroll-behavior:contain;box-sizing:border-box}
+.ggc-rootpath{font-family:ui-monospace,Consolas,monospace;font-size:11px;opacity:.55;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ggc-rootpath--sel{opacity:.92;color:#58a6ff}
 .ggc-card{position:relative;overflow:hidden;border:1px solid color-mix(in srgb,currentColor 14%,transparent);border-radius:12px;padding:11px;display:flex;flex-direction:column;gap:8px;background:linear-gradient(168deg,color-mix(in srgb,currentColor 6%,transparent),transparent 65%),color-mix(in srgb,currentColor 2%,transparent);box-shadow:0 6px 18px -14px rgba(0,0,0,.7)}
 .ggc-card::before{content:"";position:absolute;left:0;right:0;top:0;height:2px;background:linear-gradient(90deg,transparent,#58a6ff,#3fb950,transparent);opacity:.7}
 .ggc-label{display:flex;align-items:center;gap:6px;font-size:10.5px;letter-spacing:.09em;text-transform:uppercase;opacity:.6;font-weight:700}
@@ -168,6 +171,9 @@ export function RepoFinder(props: {
   return (
     <div class="ggc-card">
       <div class="ggc-label">Search subfolders…</div>
+      <div class="ggc-hint" style={{ "margin-top": "-4px", overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }} title={props.root()}>
+        under: {props.root()}
+      </div>
       <Show when={err()}>
         {(e) => <div class="ggc-note ggc-bad">{e()}</div>}
       </Show>
@@ -614,7 +620,7 @@ export default Plugin.define({
               : "color:#d29922"
 
       return (
-        <div class="ggc">
+        <div class="ggc ggc-root">
           <style>{CSS}</style>
           <Show
             when={status()}
@@ -674,6 +680,11 @@ export default Plugin.define({
                   >
                     ⟳
                   </button>
+                </div>
+
+                <div class="ggc-rootpath" style={{ "margin-top": "-7px" }} title={dir()}>
+                  {repoRoot() ? "◉ selected repository · " : "○ workspace · "}
+                  {dir()}
                 </div>
 
                 <Show when={s().merging}>
