@@ -7,7 +7,7 @@
 // the target "master" where the repository's real default was "main".
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path, { join } from "node:path";
 
@@ -72,4 +72,6 @@ git(work3, "init");
 git(work3, "remote", "add", "origin", join(root, "missing2.git"));
 assert.equal(await remoteDefaultBranch(work3), "main", "no remote and no local refs: fall back to main");
 
-console.log("pr-url test: OK — ADO sourceRef/targetRef vocabulary, v3/_git parsing, remote-first default branch with local fallback");
+rmSync(root, { recursive: true, force: true });
+
+console.log("pr-url test: OK - ADO sourceRef/targetRef vocabulary, v3/_git parsing, remote-first default branch with local fallback");
