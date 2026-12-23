@@ -300,6 +300,22 @@ export default Plugin.define({
         }
         return { ok: true }
       },
+
+      repoSelected: async (input, context) => {
+        const i = input as { sessionID?: string }
+        if (!i.sessionID) return { ok: false, path: null, branch: null }
+        try {
+          const entries = await ctx.session.instructions.entry.list({ sessionID: i.sessionID })
+          const hit = entries.find((e) => e.key === CONTEXT_KEY)
+          const value = hit?.value as { path?: string; branch?: string | null } | undefined
+          if (hit && typeof value?.path === "string") {
+            return { ok: true, path: value.path, branch: value.branch ?? null }
+          }
+        } catch {
+          // host without the instructions API: nothing to adopt
+        }
+        return { ok: false, path: null, branch: null }
+      },
     })
 
     console.log(`[git-control] Git control panel ready in ${ctx.location.directory}`)

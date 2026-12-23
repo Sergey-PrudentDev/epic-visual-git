@@ -130,6 +130,10 @@ current root:
 - **Select** makes that repository the panel root for every action, and — in Desktop —
   writes a session instruction entry (`prudentdev.git-control.repository`) so the model
   sees the selected repository in its context. **Back to workspace** clears both.
+- The selection is held **server-side** (that instruction entry is the single source of
+  truth): every panel instance adopts it on mount and on updates, so it survives
+  closing and reopening the panel and watcher reloads; a vanished override falls back
+  to the workspace and drops the entry.
 
 ## Use as an RPC from other plugins or clients
 

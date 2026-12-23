@@ -313,6 +313,14 @@ export const GitControl = Rpc.define({
       input: input({ sessionID: str }),
       output: obj({ ok: bool }),
     },
+    // The server is the single source of truth for "which repository is this
+    // panel rooted at" (the session instruction entry repoSelect writes). Every
+    // panel instance adopts it on mount and on every "updated" event, so the
+    // choice survives reloads, remounts and closed-then-reopened panels.
+    repoSelected: {
+      input: input({ sessionID: str }),
+      output: obj({ ok: bool, path: strOrNull, branch: strOrNull }, ["ok"]),
+    },
   },
   events: {
     updated: { schema: obj({}) },

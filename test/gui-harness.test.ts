@@ -53,6 +53,7 @@ const guiCtx = {
       repoSearch: async () => ({ repos: [], done: true, capped: false, depthReached: 0, elapsedMs: 0, cached: false, ageMs: 0 }),
       repoSelect: async () => ({ ok: true, path: "", branch: null, message: null }),
       repoClear: async () => ({ ok: true }),
+      repoSelected: async () => ({ ok: false, path: null, branch: null }),
       events: { on: () => () => {} },
     }),
   },

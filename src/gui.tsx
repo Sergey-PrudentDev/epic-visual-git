@@ -464,7 +464,9 @@ export default Plugin.define({
           setStatus(s)
           if (!s.isRepo && repoRoot()) {
             // the overridden repository vanished — fall back to the workspace
+            // and drop the server-side selection so it cannot resurrect
             setRepoRoot(null)
+            void rpc().repoClear({ sessionID: props.sessionID() }).catch(() => {})
             return
           }
           if (!s.isRepo) {
@@ -490,6 +492,22 @@ export default Plugin.define({
           // best effort; the panel override still clears locally
         }
         setRepoRoot(null)
+      }
+
+      // The server holds the selection (the session instruction entry repoSelect
+      // writes); every panel instance adopts it, so the choice survives reloads,
+      // remounts, closed-then-reopened panels — and activations whose local
+      // signal wiring went stale across a watcher reload.
+      async function adoptSelection() {
+        try {
+          const r = (await rpc().repoSelected({ sessionID: props.sessionID() })) as {
+            ok: boolean
+            path?: string | null
+          }
+          if (r.ok && r.path && r.path !== repoRoot()) setRepoRoot(r.path)
+        } catch {
+          // best effort; the panel keeps whatever it already has
+        }
       }
 
       async function act(label: string, run: () => Promise<OperateOut | CommitOut>) {
@@ -547,9 +565,13 @@ export default Plugin.define({
         setDiffPath(null)
         setExpanded(null)
         setDetail(null)
+        void adoptSelection()
         void refresh()
       })
-      const unsubscribe = rpc().events.on("updated", () => void refresh())
+      const unsubscribe = rpc().events.on("updated", () => {
+        void adoptSelection()
+        void refresh()
+      })
       onCleanup(unsubscribe)
 
       const isConflict = (file: { index: string; worktree: string }) =>
