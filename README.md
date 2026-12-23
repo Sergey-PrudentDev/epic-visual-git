@@ -143,8 +143,11 @@ current root:
 - The toolbar's actions are **icon buttons with hover text**: 📁 opens the
   rooted folder in the OS file manager (File Explorer on Windows — the server
   spawns it after validating the folder exists; the renderer can't spawn
-  processes), ⌂ drops the repository override and returns to the workspace
-  folder, ⟳ refreshes.
+  processes), 🖥️ opens a terminal AT that folder (Windows: PowerShell 7 first,
+  then Windows PowerShell, then cmd; macOS: Terminal.app; Linux: gnome-terminal,
+  konsole, kitty or xterm — the server walks the chain and spawns the first
+  executable that exists), ⌂ drops the repository override and returns to the
+  workspace folder, ⟳ refreshes.
 - **Select** makes that repository the panel root for every action, and — in Desktop —
   writes a session instruction entry (`prudentdev.git-control.repository`) so the model
   sees the selected repository in its context. **Back to workspace** clears both.

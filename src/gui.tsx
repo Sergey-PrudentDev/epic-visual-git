@@ -898,6 +898,19 @@ export default Plugin.define({
         }
       }
 
+      // Asks the server to open a terminal AT the rooted folder. There is no
+      // single cross-platform command for that, so the server walks a per-OS
+      // chain (Windows: pwsh, then powershell, then cmd; macOS: Terminal.app;
+      // Linux: the common emulators) and spawns the first one that exists.
+      async function openTerminal() {
+        try {
+          const r = await rpc().openTerminal({ directory: dir() })
+          if (!r.ok) setNote(`git-control: could not open a terminal at ${dir()}`)
+        } catch (e) {
+          setNote(`git-control: ${String((e as Error)?.message ?? e)}`)
+        }
+      }
+
       // The server holds the selection (the session instruction entry repoSelect
       // writes); every panel instance adopts it, so the choice survives reloads,
       // remounts, closed-then-reopened panels — and activations whose local
@@ -1060,6 +1073,13 @@ export default Plugin.define({
                     onClick={() => void openExplorer()}
                   >
                     📁
+                  </button>
+                  <button
+                    class="ggc-refresh"
+                    title="Open Terminal here — a shell at this folder (pwsh, PowerShell or cmd on Windows)"
+                    onClick={() => void openTerminal()}
+                  >
+                    🖥️
                   </button>
                   <Show when={repoRoot()}>
                     <button

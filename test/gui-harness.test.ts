@@ -153,6 +153,13 @@ assert.ok(
   "closing hands focus back to the trigger button",
 );
 
+// v0.5.16 (Serge, 2026-12-23): the console button next to the folder icon
+// opens a terminal AT the panel root. The per-OS chain (Windows: pwsh, then
+// powershell, then cmd) is src/terminal.ts policy, pinned by
+// test/terminal.test.ts; the GUI only calls the RPC helper.
+assert.ok(guiSrc.includes("Open Terminal here"), "the toolbar has a console button that opens a terminal");
+assert.ok(guiSrc.includes("openTerminal()"), "the console button calls the openTerminal RPC helper");
+
 // (b) the panel really renders
 const panels = (added.get("panel") ?? []) as { render: (props: unknown) => unknown }[];
 assert.ok(panels.length >= 1, "GUI part registers the side panel");

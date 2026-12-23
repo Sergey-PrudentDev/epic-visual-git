@@ -2,6 +2,7 @@ import { Plugin } from "@opencode/plugin"
 import { GitControl } from "./rpc.js"
 import * as g from "./git.js"
 import { looksLikeRepo, searchRepos } from "./repos.js"
+import { launchFirst, resolveExecutable, terminalLaunches } from "./terminal.js"
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { spawn } from "node:child_process"
 import { homedir } from "node:os"
@@ -339,6 +340,23 @@ export default Plugin.define({
         } catch {
           return { ok: false }
         }
+      },
+
+      openTerminal: async (input, context) => {
+        const c = context as HandlerContext
+        const target = dir(input as AnyInput, c)
+        try {
+          if (!statSync(target).isDirectory()) return { ok: false }
+        } catch {
+          return { ok: false }
+        }
+        // Same validation as openFolder: only an EXISTING directory, and the
+        // terminal opens AT it (spawn cwd). Windows chain is Serge's priority
+        // order (2026-12-23): pwsh, then powershell, then cmd; the first
+        // executable that exists on this machine wins.
+        const launches = terminalLaunches(process.platform, target, resolveExecutable)
+        const result = await launchFirst(launches, target)
+        return { ok: result.ok }
       },
     })
 

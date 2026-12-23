@@ -330,6 +330,16 @@ export const GitControl = Rpc.define({
       input: input(),
       output: obj({ ok: bool }),
     },
+    // Opens a terminal AT the rooted folder. No single cross-platform command
+    // exists for this, so the server walks a per-OS chain (Windows: pwsh, then
+    // powershell, then cmd; macOS: Terminal.app; Linux: the common emulators)
+    // and spawns the first executable that actually exists. Argv arrays only;
+    // the folder arrives through the spawn cwd, never interpolated into a
+    // command line (the POSIX sh -c wrapper single-quote-escapes it).
+    openTerminal: {
+      input: input(),
+      output: obj({ ok: bool }),
+    },
   },
   events: {
     updated: { schema: obj({}) },
