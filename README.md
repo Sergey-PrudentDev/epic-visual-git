@@ -199,7 +199,7 @@ palette, or the side-panel **+** menu).
     your branch under either vocabulary instead of falling back to its own defaults
   - **Pull** — *Fast forward only* (safe default), *Rebase*, or *Merge*, with a plain-language hint for each
   - **Fetch** — `git fetch --all --prune --tags`
-  - **Branches** — searchable picker (local + remote), track remote branches on checkout, create new branches,
+  - **Branches** — searchable picker (local + remote) with a **quick-search field** that narrows both the switch and merge dropdowns at once (the native popup's options carry explicit readable colors), track remote branches on checkout, create new branches,
     explicit *discard changes* confirmation before anything destructive
   - **Merge** — pick any branch to merge into the current one. Conflicts are surfaced in-panel: conflicted files
     turn red with a `UU` mark and a ⚠ conflict counter, the banner explains the resolve-and-commit path, and an

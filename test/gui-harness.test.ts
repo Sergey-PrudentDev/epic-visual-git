@@ -110,6 +110,13 @@ for (const file of ["src/gui.tsx", "src/tui.tsx"]) {
   assert.ok(!/slash:\s*\{\s*name:\s*"/.test(src), `${file} declares no literal slash name`);
 }
 
+// the branch pickers carry a quick-search field, and the native dropdown popup
+// gets explicit readable option colors (the panel's light text was invisible on
+// the white popup — field-reported as blank branch rows)
+const guiSrc = readFileSync(path.join(repoRoot, "src/gui.tsx"), "utf8");
+assert.ok(guiSrc.includes("Quick search branches"), "branch quick-search input present in the panel");
+assert.ok(guiSrc.includes(".ggc select option{background:#ffffff;color:#14171a}"), "select popup options carry explicit readable colors");
+
 // (b) the panel really renders
 const panels = (added.get("panel") ?? []) as { render: (props: unknown) => unknown }[];
 assert.ok(panels.length >= 1, "GUI part registers the side panel");
