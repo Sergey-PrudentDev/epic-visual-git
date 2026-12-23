@@ -10,6 +10,7 @@ import path, { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { GIT_SLASH_NAME, GIT_SLASH_ALIASES } from "../src/names.ts";
+import { finderAtTop, finderCrumbs, pathInside, pathParent } from "../src/paths.ts";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const workDir = mkdtempSync(join(tmpdir(), "gitc-gui-"));
@@ -123,6 +124,7 @@ const finderOut = renderPanel(
   (harness as { RepoFinder: (props: unknown) => unknown }).RepoFinder,
   {
     root: () => workDir,
+    projectRoot: () => workDir,
     sessionID: () => "sesstest",
     rpc: () => ({
       repoSearch: async () => ({ repos: [], done: true, capped: false, depthReached: 0, elapsedMs: 0, cached: false, ageMs: 0 }),
@@ -133,6 +135,25 @@ const finderOut = renderPanel(
 );
 assert.match(finderOut.text, /Search subfolders/, "the subfolder search card renders its title");
 assert.match(finderOut.text, /Looks for \.git folders|Searching…|None found/, "the card shows its idle, searching or result state");
+
+// (b3) upward-navigation path helpers (the breadcrumb's climb toward the project root)
+assert.equal(pathParent("C:\\Users\\a"), "C:\\Users", "windows: strip last segment");
+assert.equal(pathParent("C:\\a"), "C:\\", "windows: parent of a top-level folder is the drive root");
+assert.equal(pathParent("C:\\"), null, "windows: the drive root has no parent");
+assert.equal(pathParent("/a/b"), "/a", "posix: strip last segment");
+assert.equal(pathParent("/a"), "/", "posix: parent of a top-level folder is /");
+assert.equal(pathParent("/"), null, "posix: / has no parent");
+assert.equal(pathInside("C:\\a\\b", "C:\\A"), true, "inside is case-insensitive (windows semantics)");
+assert.equal(pathInside("C:\\ab", "C:\\a"), false, "a sibling prefix is not inside");
+assert.equal(pathInside("C:\\a", "C:\\a"), false, "a path is not strictly inside itself");
+assert.equal(finderAtTop("C:\\p", "C:\\p"), true, "the project root is the top of the climb");
+assert.equal(finderAtTop("C:\\p\\s", "C:\\p"), false, "inside the project there is room to climb");
+assert.equal(finderAtTop("C:\\", "C:\\p"), true, "outside the project, the drive root is the top");
+assert.equal(finderAtTop("C:\\x", "C:\\p"), false, "outside the project, mid-drive can still climb");
+const cs = finderCrumbs("C:\\p\\s\\r", "C:\\p");
+assert.deepEqual(cs.map((c) => c.label), ["p", "s", "r"], "crumbs run from the project root down to the searched root");
+assert.deepEqual(cs.map((c) => c.path), ["C:\\p", "C:\\p\\s", "C:\\p\\s\\r"], "crumbs carry absolute jump targets");
+assert.deepEqual(finderCrumbs("C:\\", "C:\\p").map((c) => c.label), ["C:"], "a root outside the project starts at the drive crumb");
 
 // (c) the surface beacon fired toward the server
 assert.ok(pings.some((p) => p.surface === "gui"), "GUI part pinged the server (surface beacon)");

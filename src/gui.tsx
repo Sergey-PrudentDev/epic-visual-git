@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal, ErrorBoundary, For, onCleanup, 
 import { Command, MenuItem, Panel, Plugin, type PanelTab } from "@opencode/plugin/gui"
 import { GitControl } from "./rpc.js"
 import { GIT_SLASH_NAME } from "./names.js"
+import { finderAtTop, finderCrumbs, pathParent } from "./paths.js"
 import type { BranchesOut, CommitOut, DiffOut, LogOut, OperateOut, RepoSearchOut, RepoSelectOut, ShowOut, StatusOut } from "./rpc.js"
 
 const CREDIT = "Epic Visual Git · PrudentDev · https://PrudentDev.com"
@@ -18,6 +19,12 @@ const CSS = `
 .ggc-root{height:100%;overflow-y:auto;overscroll-behavior:contain;box-sizing:border-box}
 .ggc-rootpath{font-family:ui-monospace,Consolas,monospace;font-size:11px;opacity:.55;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ggc-rootpath--sel{opacity:.92;color:#58a6ff}
+.ggc-crumbs{display:flex;gap:3px;align-items:center;flex-wrap:wrap;font-family:ui-monospace,Consolas,monospace;font-size:11.5px}
+.ggc-crumb{appearance:none;border:none;background:none;color:inherit;opacity:.62;cursor:pointer;padding:1px 5px;border-radius:5px;font:inherit;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ggc-crumb:hover:not(:disabled){opacity:1;background:color-mix(in srgb,currentColor 10%,transparent)}
+.ggc-crumb:disabled{cursor:default}
+.ggc-crumb--cur{opacity:.95;color:#58a6ff;font-weight:700}
+.ggc-sep{opacity:.35;padding:0 1px}
 .ggc-card{position:relative;overflow:hidden;border:1px solid color-mix(in srgb,currentColor 14%,transparent);border-radius:12px;padding:11px;display:flex;flex-direction:column;gap:8px;background:linear-gradient(168deg,color-mix(in srgb,currentColor 6%,transparent),transparent 65%),color-mix(in srgb,currentColor 2%,transparent);box-shadow:0 6px 18px -14px rgba(0,0,0,.7)}
 .ggc-card::before{content:"";position:absolute;left:0;right:0;top:0;height:2px;background:linear-gradient(90deg,transparent,#58a6ff,#3fb950,transparent);opacity:.7}
 .ggc-label{display:flex;align-items:center;gap:6px;font-size:10.5px;letter-spacing:.09em;text-transform:uppercase;opacity:.6;font-weight:700}
@@ -120,6 +127,8 @@ type FinderRpc = () => {
 
 export function RepoFinder(props: {
   root: () => string
+  /** The project (workspace) folder — the top of the upward navigation. */
+  projectRoot: () => string
   sessionID: () => string
   rpc: FinderRpc
   onPick: (path: string) => void
@@ -128,12 +137,16 @@ export function RepoFinder(props: {
   const [busy, setBusy] = createSignal(false)
   const [err, setErr] = createSignal("")
   const [page, setPage] = createSignal(0)
+  // The folder currently being SEARCHED. Normally the panel root, but the user
+  // can climb it toward the project root with the breadcrumb — searching a
+  // selected repository's parents without re-rooting the panel.
+  const [searchRoot, setSearchRoot] = createSignal(props.root())
 
   async function run(resume: boolean) {
     setBusy(true)
     setErr("")
     try {
-      const r = await props.rpc().repoSearch({ root: props.root(), resume })
+      const r = await props.rpc().repoSearch({ root: searchRoot(), resume })
       setOut(r)
       setPage(0)
     } catch (e) {
@@ -143,12 +156,23 @@ export function RepoFinder(props: {
     }
   }
 
-  // auto-run on mount and whenever the searched root changes (resume, so a
+  // Follow the panel root (Select re-roots the card here; Back to workspace
+  // returns it to the workspace folder). Climbing does not touch props.root(),
+  // so manual navigation persists until the panel root changes again.
+  createEffect(() => {
+    setSearchRoot(props.root())
+  })
+
+  // (re)search on mount and whenever the SEARCHED root changes (resume, so a
   // freshly opened card is served from the server-side cache when fresh)
   createEffect(() => {
-    props.root()
+    searchRoot()
     void run(true)
   })
+
+  const crumbs = createMemo(() => finderCrumbs(searchRoot(), props.projectRoot()))
+  const tail = createMemo(() => (crumbs().length > 5 ? crumbs().slice(-5) : crumbs()))
+  const head = createMemo(() => (crumbs().length > 5 ? crumbs()[0] : null))
 
   const repos = createMemo(() => out()?.repos ?? [])
   const pages = createMemo(() => Math.max(1, Math.ceil(repos().length / FINDER_PAGE)))
@@ -171,8 +195,40 @@ export function RepoFinder(props: {
   return (
     <div class="ggc-card">
       <div class="ggc-label">Search subfolders…</div>
-      <div class="ggc-hint" style={{ "margin-top": "-4px", overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }} title={props.root()}>
-        under: {props.root()}
+      <div class="ggc-crumbs" style={{ "margin-top": "-4px" }}>
+        <button
+          class="ggc-btn ggc-mini"
+          style={{ padding: "0 7px", "font-size": "12.5px" }}
+          disabled={busy() || finderAtTop(searchRoot(), props.projectRoot())}
+          title={`Go up one folder, toward the project root — currently: ${searchRoot()}`}
+          onClick={() => setSearchRoot(pathParent(searchRoot()) ?? searchRoot())}
+        >
+          ↑
+        </button>
+        <Show when={head()}>
+          <button class="ggc-crumb" title={head()?.path} onClick={() => head() && setSearchRoot(head()!.path)}>
+            …
+          </button>
+          <span class="ggc-sep">›</span>
+        </Show>
+        <For each={tail()}>
+          {(c, i) => (
+            <>
+              <Show when={i() > 0}>
+                <span class="ggc-sep">›</span>
+              </Show>
+              <button
+                class="ggc-crumb"
+                classList={{ "ggc-crumb--cur": i() === tail().length - 1 }}
+                title={c.path}
+                disabled={i() === tail().length - 1 || busy()}
+                onClick={() => setSearchRoot(c.path)}
+              >
+                {c.label}
+              </button>
+            </>
+          )}
+        </For>
       </div>
       <Show when={err()}>
         {(e) => <div class="ggc-note ggc-bad">{e()}</div>}
@@ -1098,7 +1154,7 @@ export default Plugin.define({
                     </For>
                   </div>
                 </div>
-                <RepoFinder root={() => dir()} sessionID={props.sessionID} rpc={rpc} onPick={(p) => setRepoRoot(p)} />
+                <RepoFinder root={() => dir()} projectRoot={props.dir} sessionID={props.sessionID} rpc={rpc} onPick={(p) => setRepoRoot(p)} />
               </>
               ) : (
                 <>
@@ -1128,7 +1184,7 @@ export default Plugin.define({
                     </button>
                   </div>
                 </div>
-                <RepoFinder root={() => props.dir()} sessionID={props.sessionID} rpc={rpc} onPick={(p) => setRepoRoot(p)} />
+                <RepoFinder root={() => props.dir()} projectRoot={props.dir} sessionID={props.sessionID} rpc={rpc} onPick={(p) => setRepoRoot(p)} />
                 </>
               )
             )}

@@ -127,6 +127,10 @@ current root:
 - A `.git` **file** (worktree / submodule pointer) counts as a repository too.
 - Results are **cached for a minute** per root: reopening the card resumes the cached
   session instead of re-walking; **Rescan** forces a fresh walk.
+- The card's breadcrumb climbs **up toward the project root**: `↑` steps one folder
+  up (stopping at the workspace folder — or at the drive root when the selected
+  repository lives outside the workspace), and every crumb jumps straight there.
+  Searching a selected repo's parents never re-roots the panel.
 - **Select** makes that repository the panel root for every action, and — in Desktop —
   writes a session instruction entry (`prudentdev.git-control.repository`) so the model
   sees the selected repository in its context. **Back to workspace** clears both.
