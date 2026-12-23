@@ -27,23 +27,27 @@ assert.equal(shQuote("a'b"), "'a'\\''b'");
 assert.equal(appleScriptQuote('C:\\a"b'), 'C:\\\\a\\"b');
 
 // ---------- Windows chain: pwsh > powershell > cmd (Serge, 2026-12-23) ----------
+// Each shell is handed off by a hidden `cmd /c start`: a console app spawned
+// with stdio "ignore" gets EOF on its stdin and dies within milliseconds
+// (probed 2026-12-23), and `start` is what gives it a fresh console with
+// working stdin and its own window.
 {
   const launches = terminalLaunches("win32", "D:\\repo", (exe) => `C:\\bin\\${exe}.exe`);
   assert.deepEqual(
     launches,
     [
-      { file: "C:\\bin\\pwsh.exe", args: [] },
-      { file: "C:\\bin\\powershell.exe", args: [] },
-      { file: "C:\\bin\\cmd.exe", args: [] },
+      { file: "C:\\bin\\cmd.exe", args: ["/c", "start", "", "C:\\bin\\pwsh.exe"], windowsHide: true },
+      { file: "C:\\bin\\cmd.exe", args: ["/c", "start", "", "C:\\bin\\powershell.exe"], windowsHide: true },
+      { file: "C:\\bin\\cmd.exe", args: ["/c", "start", "", "C:\\bin\\cmd.exe"], windowsHide: true },
     ],
-    "pwsh first, then powershell, then cmd",
+    "pwsh first, then powershell, then cmd, each handed off by the hidden wrapper",
   );
 }
 {
   const have = new Set(["pwsh", "cmd"]);
   const launches = terminalLaunches("win32", "D:\\repo", (exe) => (have.has(exe) ? `C:\\bin\\${exe}.exe` : null));
   assert.deepEqual(
-    launches.map((l) => l.file),
+    launches.map((l) => l.args[3]),
     ["C:\\bin\\pwsh.exe", "C:\\bin\\cmd.exe"],
     "a shell that is not installed drops out; the rest keep their order",
   );
@@ -153,7 +157,7 @@ function fakeSpawn(script: Array<"spawn" | "error" | "throw">) {
   // pwsh missing on this box -> powershell opens instead
   const { fn, calls } = fakeSpawn(["error", "spawn"]);
   const result = await launchFirst(
-    [{ file: "pwsh.exe", args: [] }, { file: "powershell.exe", args: [] }],
+    [{ file: "pwsh.exe", args: [] }, { file: "powershell.exe", args: [], windowsHide: true }],
     "D:\\repo",
     fn,
   );
@@ -165,7 +169,7 @@ function fakeSpawn(script: Array<"spawn" | "error" | "throw">) {
   assert.equal(calls[1].options.cwd, "D:\\repo", "the terminal opens AT the project root");
   assert.equal(calls[1].options.detached, true, "detached: its own console window (Node docs, options.detached)");
   assert.equal(calls[1].options.stdio, "ignore");
-  assert.equal(calls[1].options.windowsHide, false, "hiding the window would hide the feature");
+  assert.equal(calls[1].options.windowsHide, true, "the launch's windowsHide wins (the hidden hand-off wrapper)");
 }
 {
   // a synchronous throw (spawn refused) falls through like an async error
@@ -174,6 +178,7 @@ function fakeSpawn(script: Array<"spawn" | "error" | "throw">) {
   assert.equal(result.ok, true);
   assert.equal(result.used, "b");
   assert.equal(calls.length, 2);
+  assert.equal(calls[1].options.windowsHide, false, "a direct terminal keeps its window: it IS the feature");
 }
 {
   // nothing spawns -> honest failure, every candidate tried

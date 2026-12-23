@@ -30,6 +30,12 @@ export type TerminalLaunch = {
   /** Executable to start; absolute once OS resolution produced one. */
   file: string
   args: string[]
+  /**
+   * Hide the child's own window. Only the Windows hand-off wrapper wants
+   * this: the intermediate cmd.exe must stay invisible while `start` gives
+   * the shell a fresh console window of its own.
+   */
+  windowsHide?: boolean
 }
 
 export type SpawnOptions = {
@@ -113,12 +119,20 @@ export function resolveExecutable(exe: string): string | null {
 export function terminalLaunches(platform: string, dir: string, resolve: Resolver): TerminalLaunch[] {
   const launches: TerminalLaunch[] = []
   if (platform === "win32") {
-    // Each shell is a console app: detached:true gives it its own console
-    // window (Node docs), and spawn-cwd inheritance puts that window AT
-    // `dir`. No `start` wrapper, no cmd.exe middleman, no shell quoting.
+    // Serge's priority (2026-12-23): pwsh, then powershell, then cmd. Each
+    // shell is handed off by `cmd /c start`, NOT spawned directly: a console
+    // app spawned with stdio "ignore" gets EOF on its stdin and exits within
+    // milliseconds (probed on 2026-12-23: the pwsh process was gone in 2.5s),
+    // so the window Serge should see would flash and die. `start` instead
+    // gives the target a FRESH console with working stdin and its own window;
+    // spawn-cwd inheritance puts that console AT `dir` (START uses the parent
+    // process's current directory). The wrapper cmd itself is hidden: it only
+    // exists to hand off. The resolver has already proven each shell exists,
+    // so no per-candidate ENOENT fallthrough is needed here.
+    const cmdExe = resolve("cmd") ?? "cmd.exe"
     for (const exe of WINDOWS_SHELLS) {
       const resolved = resolve(exe)
-      if (resolved) launches.push({ file: resolved, args: [] })
+      if (resolved) launches.push({ file: cmdExe, args: ["/c", "start", "", resolved], windowsHide: true })
     }
     return launches
   }
@@ -165,9 +179,11 @@ export async function launchFirst(
           cwd,
           detached: true,
           stdio: "ignore",
-          // windowsHide stays FALSE on purpose: the console window IS the
-          // feature (Node docs: detached:true -> own console window).
-          windowsHide: false,
+          // Per launch: the Windows hand-off wrapper hides (its only job is
+          // to hand off), while a direct terminal keeps its window, because
+          // the window IS the feature (Node docs: detached:true -> own
+          // console window).
+          windowsHide: launch.windowsHide ?? false,
         })
       } catch {
         settle(false)

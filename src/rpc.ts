@@ -334,8 +334,8 @@ export const GitControl = Rpc.define({
     // exists for this, so the server walks a per-OS chain (Windows: pwsh, then
     // powershell, then cmd; macOS: Terminal.app; Linux: the common emulators)
     // and spawns the first executable that actually exists. Argv arrays only;
-    // the folder arrives through the spawn cwd, never interpolated into a
-    // command line (the POSIX sh -c wrapper single-quote-escapes it).
+    // the folder arrives through the spawn cwd (START and the POSIX sh -c
+    // wrapper both honor it; the wrapper single-quote-escapes the folder).
     openTerminal: {
       input: input(),
       output: obj({ ok: bool }),
