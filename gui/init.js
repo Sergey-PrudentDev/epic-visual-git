@@ -32,6 +32,7 @@ module.exports = plugin.defineWindow((ctx) => {
   const version = ctx.CreateSignal();
   const commitEditor = ctx.CreateEditor("");
   const branchCreateEditor = ctx.CreateEditor("");
+  const remoteEditor = ctx.CreateEditor("");
   const state = {
     sessionId: "",
     directory: "", // the session's workspace folder
@@ -55,6 +56,11 @@ module.exports = plugin.defineWindow((ctx) => {
     finderBusy: false,
     finderErr: "",
     finderPage: 0,
+    mergeTarget: "", // branch the Merge button joins into HEAD
+    showHash: "", // commit whose file detail the history shows
+    showOut: null, // ShowOut once loaded
+    showLoading: false,
+    showErr: "",
     pullStrategy: "ff",
     stageAll: false,
   };
@@ -218,6 +224,11 @@ module.exports = plugin.defineWindow((ctx) => {
         state.finderBusy = false;
         state.finderErr = "";
         state.finderPage = 0;
+        state.mergeTarget = "";
+        state.showHash = "";
+        state.showOut = null;
+        state.showLoading = false;
+        state.showErr = "";
       });
       rootReady = adoptRoot(sessionId);
     }
@@ -283,6 +294,7 @@ module.exports = plugin.defineWindow((ctx) => {
   }
   commitEditor.Submitted.Connect(() => { void doCommit(); });
   branchCreateEditor.Submitted.Connect(() => { void doCreateBranch(); });
+  remoteEditor.Submitted.Connect(() => { void doSetRemote(); });
 
   // Clicking a file row toggles its diff inline under the list — the old
   // window's signature move. The server resolves untracked files with
@@ -372,6 +384,60 @@ module.exports = plugin.defineWindow((ctx) => {
     if (out && out.ok !== false && !disposed) {
       branchCreateEditor.SetText("");
       mutate(() => { state.createOpen = false; });
+    }
+  }
+
+  // The server's PR refusal says "paste a clone URL in the panel to add one" —
+  // this row is that panel: git remote add origin (or set-url if origin
+  // exists), then the normal refresh picks the remote up.
+  async function doSetRemote() {
+    const url = remoteEditor.Text().trim();
+    if (!url) {
+      mutate(() => { state.lastOp = { ok: false, text: "Paste a clone URL first" }; });
+      return;
+    }
+    const out = await run("setRemote", { url }, () => `Origin set to ${url}`);
+    if (out && out.ok !== false && !disposed) remoteEditor.SetText("");
+  }
+
+  // Merges the picked branch into HEAD with --no-edit; conflicts stay open in
+  // the panel (the merge banner takes over) exactly like the old window.
+  async function doMerge() {
+    const branch = state.mergeTarget;
+    if (!branch) {
+      mutate(() => { state.lastOp = { ok: false, text: "Choose a branch to merge first" }; });
+      return;
+    }
+    const out = await run("merge", { branch }, () => `Merged ${branch}`);
+    if (out && out.ok !== false && !disposed) mutate(() => { state.mergeTarget = ""; });
+  }
+
+  // Clicking a history commit opens its file detail (the old window's
+  // per-commit show); a file's Checkout button restores it from that commit.
+  async function openShow(hash) {
+    if (state.showHash === hash) {
+      mutate(() => { state.showHash = ""; });
+      return;
+    }
+    mutate(() => {
+      state.showHash = hash;
+      state.showLoading = true;
+      state.showOut = null;
+      state.showErr = "";
+    });
+    try {
+      const out = await call("show", { hash });
+      if (disposed) return;
+      mutate(() => {
+        state.showLoading = false;
+        state.showOut = out;
+      });
+    } catch (err) {
+      if (disposed) return;
+      mutate(() => {
+        state.showLoading = false;
+        state.showErr = err.message || String(err);
+      });
     }
   }
 
@@ -595,6 +661,31 @@ module.exports = plugin.defineWindow((ctx) => {
     ]);
   }
 
+  function remoteRow(busy) {
+    return ui.col({ gap: 6, border: "border-weak", radius: 6, pad: 8 }, [
+      ui.text(
+        "No remote yet. Paste the clone URL from your git hosting page — the server runs `git remote add origin` (or set-url when origin exists), and the Pull Request button needs one.",
+        { size: 11, color: "text-weak", wrap: true },
+      ),
+      ui.row({ gap: 6, align: "center" }, [
+        ui.field({
+          editor: remoteEditor,
+          placeholder: "https://github.com/you/repo.git",
+          size: "small",
+          grow: 1,
+        }),
+        ui.button({
+          text: "Set as origin",
+          size: "small",
+          variant: "primary",
+          disabled: busy,
+          loading: state.busy === "setRemote",
+          onPress: () => void doSetRemote(),
+        }),
+      ]),
+    ]);
+  }
+
   function mergeBanner(busy) {
     return ui.col({ gap: 6, fill: "status-warning-bg", radius: 6, pad: 8 }, [
       ui.row({ gap: 8, align: "center" }, [
@@ -690,6 +781,27 @@ module.exports = plugin.defineWindow((ctx) => {
           ? "Open your host's pull-request page for this branch"
           : "Add a remote first",
         onPress: () => void doPrLink(),
+      }),
+      // Merge another branch into HEAD (the old window's second branch combo):
+      // the select lists every local branch except the current one.
+      ui.select({
+        value: state.mergeTarget,
+        placeholder: "merge…",
+        options: ((state.branches && state.branches.local) || [])
+          .filter((b) => b.name !== st.branch)
+          .map((b) => ({ value: b.name, label: b.name })),
+        disabled: busy,
+        help: `Merge another branch into "${st.branch || "HEAD"}"`,
+        onChange: (event) => mutate(() => { state.mergeTarget = event.value || ""; }),
+      }),
+      ui.button({
+        text: "Merge",
+        size: "small",
+        variant: "outline",
+        disabled: busy || !state.mergeTarget || state.mergeTarget === st.branch,
+        loading: state.busy === "merge",
+        help: "git merge --no-edit - if files conflict, the merge stays open in this panel for you to resolve",
+        onPress: () => void doMerge(),
       }),
     ]);
   }
@@ -945,9 +1057,21 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   function historyRow(c, busy) {
-    return ui.col({ gap: 1, px: 6, py: 3, hover: "surface-hover" }, [
+    return ui.col({ gap: 1, px: 6, py: 3 }, [
       ui.row({ gap: 6, align: "center" }, [
-        ui.text(c.subject, { size: 12, truncate: true, grow: 1, help: c.subject }),
+        // Clicking the commit opens its file detail (the old window's
+        // per-commit show); the undo/apply buttons sit outside that hit area.
+        ui.col(
+          { gap: 1, grow: 1, hover: "surface-hover", onPress: () => void openShow(c.hash) },
+          [
+            ui.text(c.subject, { size: 12, truncate: true, grow: 1, help: c.subject }),
+            ui.text([c.hash.slice(0, 7), c.author, c.when].filter(Boolean).join(" · "), {
+              size: 10,
+              color: "text-weaker",
+              truncate: true,
+            }),
+          ],
+        ),
         ui.iconButton({
           icon: "outline-undo",
           label: `Undo commit ${c.hash}`,
@@ -967,20 +1091,65 @@ module.exports = plugin.defineWindow((ctx) => {
           onPress: () => void run("applyCommit", { hash: c.hash }, () => `Applied ${c.hash.slice(0, 7)}`),
         }),
       ]),
-      ui.text([c.hash.slice(0, 7), c.author, c.when].filter(Boolean).join(" · "), {
-        size: 10,
-        color: "text-weaker",
-        truncate: true,
-      }),
+    ]);
+  }
+
+  // The file detail under an opened history row: every file the commit
+  // touched, with a per-file Checkout that restores it from that commit.
+  function historyDetail() {
+    let body;
+    if (state.showLoading) {
+      body = ui.shimmer("Reading commit…", { color: "text-weak" });
+    } else if (state.showErr) {
+      body = ui.text(state.showErr, { size: 11, color: "status-danger", wrap: true });
+    } else if (state.showOut) {
+      const files = state.showOut.files || [];
+      body = files.length
+        ? ui.col(
+            { gap: 0, scrollY: true, maxH: 160, border: "border-weak", radius: 6 },
+            files.map((f) =>
+              ui.row({ gap: 6, align: "center", px: 6, py: 2 }, [
+                ui.text(f.status, { mono: true, size: 11, color: "text-weaker", w: 14 }),
+                ui.text(f.path, { mono: true, size: 11, truncate: true, grow: 1, help: f.path }),
+                ui.text(`+${f.additions} -${f.deletions}`, { size: 10, color: "text-weaker", tabular: true }),
+                ui.button({
+                  text: "Checkout",
+                  size: "small",
+                  variant: "ghost",
+                  disabled: state.busy !== "",
+                  help: `Restore this file from ${state.showHash.slice(0, 7)}`,
+                  onPress: () =>
+                    void run(
+                      "checkoutFile",
+                      { hash: state.showHash, path: f.path },
+                      () => `Restored ${f.path}`,
+                    ),
+                }),
+              ]),
+            ),
+          )
+        : ui.text("No files in this commit", { size: 11, color: "text-weaker" });
+    } else {
+      body = null;
+    }
+    return ui.col({ gap: 4, px: 6, pb: 6 }, [
+      ui.text(`${state.showHash.slice(0, 7)} files`, { size: 10, color: "text-weaker" }),
+      body,
     ]);
   }
 
   function historySection(busy) {
-    const rows = !state.log
-      ? [ui.shimmer("Reading history…", { color: "text-weak" })]
-      : state.log.length
-        ? state.log.map((c) => historyRow(c, busy))
-        : [ui.text("No commits yet", { size: 12, color: "text-weaker", py: 4 })];
+    const rows = [];
+    if (!state.log) {
+      rows.push(ui.shimmer("Reading history…", { color: "text-weak" }));
+    } else if (!state.log.length) {
+      rows.push(ui.text("No commits yet", { size: 12, color: "text-weaker", py: 4 }));
+    } else {
+      for (const c of state.log) {
+        rows.push(historyRow(c, busy));
+        if (state.showHash === c.hash) rows.push(historyDetail());
+      }
+    }
     return ui.col({ gap: 4 }, [
       ui.row({ gap: 6, align: "center" }, [
         ui.text("History", { size: 11, weight: "semibold", color: "text-weak", grow: 1 }),
@@ -1181,6 +1350,7 @@ module.exports = plugin.defineWindow((ctx) => {
     if (st && !st.isRepo) children.push(initState(busy));
     if (st && st.isRepo) {
       children.push(syncRow(st, busy));
+      if (!st.remotes.length) children.push(remoteRow(busy));
       children.push(countsRow(st, busy));
       children.push(fileList(st, busy));
       if (state.diffPath) children.push(diffSection());

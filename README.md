@@ -11,9 +11,9 @@ commit, merge, and push from a dialog-driven GUI in the OpenCode TUI, and from a
 > load a manifest. The server and TUI parts work on either host generation. The first 0.6.0 panel
 > covers status, ahead/behind, fetch/pull/push with strategy, per-file and bulk stage/unstage,
 > diff-on-click, commit with auto-stage, the merge banner with abort, initialize, branch
-> checkout and creation, history with undo/apply, the pull-request button, the folder/
-> terminal hand-offs, and the subfolder repository-search card with root selection. The
-> doctor/install Rune-path update follows in the next 0.6.x release.
+> checkout and creation, merge-into-current, history with undo/apply and a per-commit file
+> detail with checkout, the pull-request button, the set-origin row for remote-less folders,
+> the folder/terminal hand-offs, and the subfolder repository-search card with root selection.
 >
 > After a restart or a plugin reload, Desktop asks once to trust the plugin's single capability
 > (`server-write`, RPC to the local git server) — Enable is the intended answer.
