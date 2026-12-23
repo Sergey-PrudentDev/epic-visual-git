@@ -473,8 +473,44 @@ function cmdInstall() {
 }
 
 // ------------------------------------------------------------ doctor bits ----
-// Resolve the OpenCode CLI ourselves: `opencode` is frequently NOT on PATH on
-// Windows (Desktop ships it under %LOCALAPPDATA%\Programs\ai.opencode.desktop).
+// Resolve the OpenCode CLI ourselves: `opencode` is frequently NOT on PATH.
+// 2.6+ (Rune) hosts keep it under their data home with the version embedded
+// in the directory name (no sidecar version file):
+//   Windows  %APPDATA%\rune-opencode.stable\cli\2.6.7-x64-<hash>\opencode-cli.exe
+//   macOS    ~/Library/Application Support/rune-opencode.stable/cli/…
+//   Linux    $XDG_CONFIG_HOME/rune-opencode.stable/cli/…
+// 2.5-era Desktops ship it next to the app with an opencode-cli.version
+// file; that route stays as the fallback.
+function runeCliCandidates() {
+  const homes = [];
+  if (isWin()) {
+    if (process.env.APPDATA) homes.push(path.join(process.env.APPDATA, "rune-opencode.stable"));
+  } else if (process.platform === "darwin") {
+    homes.push(path.join(os.homedir(), "Library", "Application Support", "rune-opencode.stable"));
+  } else {
+    homes.push(
+      path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "rune-opencode.stable"),
+    );
+  }
+  const out = [];
+  for (const home of homes) {
+    let dirs;
+    try {
+      dirs = fs.readdirSync(path.join(home, "cli"));
+    } catch {
+      continue;
+    }
+    for (const d of dirs) {
+      const exe = path.join(home, "cli", d, isWin() ? "opencode-cli.exe" : "opencode-cli");
+      if (!fs.existsSync(exe)) continue;
+      const m = /^(\d+\.\d+\.\d+)/.exec(d);
+      out.push({ exe, version: m ? m[1] : "?" });
+    }
+  }
+  out.sort((a, b) => (a.version < b.version ? 1 : a.version > b.version ? -1 : 0));
+  return out;
+}
+
 function resolveCli() {
   try {
     const r = spawnSync("opencode", ["--version"], { encoding: "utf8", timeout: 20000 });
@@ -482,6 +518,7 @@ function resolveCli() {
   } catch {
     /* keep looking */
   }
+  for (const c of runeCliCandidates()) return c;
   const versionFiles = [
     path.join(process.env.LOCALAPPDATA || "", "Programs", "ai.opencode.desktop", "resources", "opencode-cli.version"),
     "C:\\Program Files\\ai.opencode.desktop\\resources\\opencode-cli.version",
@@ -564,7 +601,7 @@ function windowsServiceInfo() {
 function desktopDetected() {
   if (isWin()) {
     try {
-      const r = spawnSync("powershell", ["-NoProfile", "-Command", "(Get-Process -Name OpenCode -ErrorAction SilentlyContinue | Measure-Object).Count"], {
+      const r = spawnSync("powershell", ["-NoProfile", "-Command", "(Get-Process -Name OpenCode,opencode-desktop -ErrorAction SilentlyContinue | Measure-Object).Count"], {
         encoding: "utf8",
         timeout: 30000,
       });
@@ -575,7 +612,9 @@ function desktopDetected() {
   }
   try {
     const r = spawnSync("pgrep", ["-f", "OpenCode Desktop"], { encoding: "utf8", timeout: 10000 });
-    return !r.error && r.status === 0;
+    if (!r.error && r.status === 0) return true;
+    const r2 = spawnSync("pgrep", ["-f", "opencode-desktop"], { encoding: "utf8", timeout: 10000 });
+    return !r2.error && r2.status === 0;
   } catch {
     return false;
   }
@@ -712,7 +751,16 @@ function findCopies(cdir) {
 
 function pluginMtimeAt(primary) {
   let max = 0;
-  for (const f of ["package.json", "bin/cli.mjs", "src/index.ts", "src/tui.tsx", "src/gui.tsx", "dist/gui-experimental.cjs"]) {
+  for (const f of [
+    "package.json",
+    "bin/cli.mjs",
+    "src/index.ts",
+    "src/tui.tsx",
+    "src/gui.tsx",
+    "gui/plugin.toml",
+    "gui/init.js",
+    "dist/gui-experimental.cjs",
+  ]) {
     try {
       max = Math.max(max, fs.statSync(path.join(primary.path, f)).mtimeMs);
     } catch {
@@ -782,8 +830,9 @@ function cmdDoctor() {
     );
   } else if (disc && configEntries.length === 0 && trapEntries.length === 0) {
     warns.push(
-      `route is the legacy auto-discovered folder (${disc.path}): server+TUI load, GUI NOT guaranteed — ` +
-        `prefer the config entry route: npx epic-visual-git install`,
+      `route is the auto-discovered folder (${disc.path}): Desktop 2.6+ discovers the gui/plugin.toml ` +
+        `manifest from it, but the supported end-user route is the npm config entry — ` +
+        `npx epic-visual-git install (a folder copy plus a config entry would double-load)`,
     );
   }
 
@@ -801,12 +850,24 @@ function cmdDoctor() {
       }
     }
     if (depLines.length) console.log(`  deps       : ${depLines.join("  ·  ")}`);
-    const gui = path.join(primary.path, ...GUI_BUNDLE);
-    if (fs.existsSync(gui)) {
-      const bytes = fs.statSync(gui).size;
-      console.log(`  gui bundle : ${GUI_BUNDLE.join("/")} present (${bytes.toLocaleString("en-US")} bytes)`);
+    // 0.6+ GUI is the Psychoscript manifest (gui/plugin.toml + gui/init.js);
+    // the old Solid .cjs bundle is a 2.5-era leftover, informational only.
+    const manifest = path.join(primary.path, "gui", "plugin.toml");
+    const windowEntry = path.join(primary.path, "gui", "init.js");
+    const bundle = path.join(primary.path, ...GUI_BUNDLE);
+    if (fs.existsSync(manifest)) {
+      const hasEntry = fs.existsSync(windowEntry);
+      console.log(`  gui        : gui/plugin.toml manifest${hasEntry ? " + gui/init.js window half" : ""}`);
+      if (!hasEntry) fails.push("gui/plugin.toml present but gui/init.js missing — the window half would not load");
+    } else if (fs.existsSync(bundle)) {
+      const bytes = fs.statSync(bundle).size;
+      console.log(`  gui bundle : legacy ${GUI_BUNDLE.join("/")} present (${bytes.toLocaleString("en-US")} bytes) — 2.5-era only`);
+      warns.push(
+        "package carries no gui/plugin.toml manifest: Desktop 2.6+ will not show the Git panel " +
+          "(only 2.5.x loads the legacy bundle) — use a 0.6+ package on 2.6+ hosts",
+      );
     } else {
-      fails.push("GUI bundle dist/gui-experimental.cjs missing — run `npm run build` in the plugin folder");
+      fails.push("no GUI at all: gui/plugin.toml manifest missing and legacy dist/gui-experimental.cjs missing");
     }
     // SDK vs OpenCode runtime version
     const oc = resolveCli();

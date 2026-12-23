@@ -110,6 +110,16 @@ for (const file of ["src/gui.tsx", "src/tui.tsx"]) {
   assert.ok(!/slash:\s*\{\s*name:\s*"/.test(src), `${file} declares no literal slash name`);
 }
 
+// The Rune window half (gui/init.js) is zero-build CommonJS and cannot import
+// src/names.ts, so it mirrors the slash name as a literal kept in sync by
+// comment. Pin the mirror: renaming GIT_SLASH_NAME must fail this test until
+// the mirror is updated, exactly like the import-based halves above.
+const runeSrc = readFileSync(path.join(repoRoot, "gui", "init.js"), "utf8");
+assert.ok(
+  runeSrc.includes(`slash: { name: ${JSON.stringify(GIT_SLASH_NAME)} }`),
+  "the Rune window half mirrors the single-sourced slash name",
+);
+
 // the branch pickers carry a quick-search field, and the native dropdown popup
 // gets explicit readable option colors (the panel's light text was invisible on
 // the white popup — field-reported as blank branch rows)
