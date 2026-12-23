@@ -291,6 +291,13 @@ export const GitControl = Rpc.define({
       input: input({ surface: { type: "string", enum: ["gui", "tui"] } }, ["surface"]),
       output: obj({ ok: bool }),
     },
+    // Flight recorder: the GUI half reports its own slow phases (tree builds,
+    // RPC round-trips, repo scans) so a host watchdog occurrence leaves a
+    // readable trace next to the ping ledger. Never fails the caller.
+    diag: {
+      input: input({ event: str, ms: int, detail: str }, ["event"]),
+      output: obj({ ok: bool }),
+    },
     // Subfolder repository discovery (the "Search subfolders…" card). The
     // server walks breadth-first under a ~1s wall-clock budget and keeps a
     // short-lived session per root, so "search deeper" resumes the saved

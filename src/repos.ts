@@ -62,8 +62,10 @@ const PRUNE = new Set([
 
 /** Safety net: never search deeper than this even with budget to spare. */
 export const MAX_DEPTH = 12
-/** One pass searches for this long, then hands back an unpicked frontier. */
-export const SEARCH_BUDGET_MS = 1000
+/** One pass searches for this long, then hands back an unpicked frontier.
+ * Half a second: the walk yields between directories now, but a shorter pass
+ * keeps every blocking segment further from the host's 250ms watchdog. */
+export const SEARCH_BUDGET_MS = 500
 /** A session stays resumable/cacheable for this long after its last touch. */
 export const SEARCH_CACHE_TTL_MS = 60_000
 const MAX_SESSIONS = 8

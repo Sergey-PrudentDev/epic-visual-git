@@ -3,7 +3,7 @@ import { GitControl } from "./rpc.js"
 import * as g from "./git.js"
 import { looksLikeRepo, searchRepos } from "./repos.js"
 import { launchFirst, resolveExecutable, terminalLaunches } from "./terminal.js"
-import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import { appendFileSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { spawn } from "node:child_process"
 import { homedir } from "node:os"
 import { join } from "node:path"
@@ -28,6 +28,11 @@ function dataDir(): string {
 }
 
 const pingLedgerPath = () => join(dataDir(), "git-control-pings.json")
+
+// Flight recorder: the GUI half appends its own slow phases (tree builds, RPC
+// round-trips, repo scans) here, so a host watchdog occurrence leaves a trace
+// in this file that can be read without the host's stack.
+const diagPath = () => join(dataDir(), "git-control-diag.jsonl")
 
 const surfaceLedger: Record<string, number> = {}
 
@@ -256,6 +261,28 @@ export default Plugin.define({
       ping: async (input) => {
         const surface = (input as { surface?: string }).surface
         if (surface === "gui" || surface === "tui") recordPing(surface)
+        return { ok: true }
+      },
+
+      // Flight recorder (see diagPath): never fails the caller - a diagnostic
+      // that breaks the thing it diagnoses would be its own kind of bug.
+      diag: async (input) => {
+        const i = input as { event?: string; ms?: number; detail?: string }
+        const event = String(i.event || "").slice(0, 40)
+        if (!event) return { ok: false }
+        try {
+          appendFileSync(
+            diagPath(),
+            JSON.stringify({
+              at: new Date().toISOString(),
+              event,
+              ms: Math.round(i.ms || 0),
+              detail: String(i.detail || "").slice(0, 200),
+            }) + "\n",
+          )
+        } catch {
+          // never fail the caller over a diagnostic
+        }
         return { ok: true }
       },
 

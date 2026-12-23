@@ -102,7 +102,10 @@ module.exports = plugin.defineWindow((ctx) => {
     const options = { server: "local", timeout: 60 };
     const directory = state.root || state.directory;
     if (directory) options.directory = directory;
+    const t0 = perfNow();
     const response = await server.RpcAsync(RPC_ID, method, input || {}, options);
+    const rpcMs = perfNow() - t0;
+    if (rpcMs >= DIAG_RPC_MS) diag("rpc", rpcMs, method);
     const body = response.json;
     if (!response.ok) {
       if (body && typeof body === "object" && typeof body.type === "string") {
@@ -120,6 +123,23 @@ module.exports = plugin.defineWindow((ctx) => {
 
   function ping() {
     call("ping", { surface: "gui" }).catch(() => {});
+  }
+
+  // Flight recorder: the host's draw watchdog stops the panel when one
+  // synchronous task passes 250ms, and which task that is cannot be seen from
+  // the panel side. Every phase above the noise floor is appended to the
+  // server's diag file (next to the ping ledger), so the next occurrence
+  // leaves evidence to read instead of guesses to chase.
+  const DIAG_BUILD_MS = 80;
+  const DIAG_RPC_MS = 400;
+  const perfNow =
+    typeof performance !== "undefined" && performance.now ? () => performance.now() : () => Date.now();
+  function diag(event, ms, detail) {
+    try {
+      void call("diag", { event, ms: Math.round(ms), detail: detail || "" }).catch(() => {});
+    } catch (_) {
+      // a diagnostic must never break the thing it diagnoses
+    }
   }
 
   // The server is the single source of truth for the panel's rooted
@@ -249,12 +269,6 @@ module.exports = plugin.defineWindow((ctx) => {
         state.showErr = "";
       });
       rootReady = adoptRoot(sessionId);
-      // The old window walked for subfolder repos as soon as the panel bound
-      // to a session. Without this the finder card's first open showed an
-      // empty state with no way to start the scan but collapse-and-reopen.
-      void rootReady.then(() => {
-        if (!disposed && !state.finderOut && !state.finderBusy) void runFinder(true);
-      });
     }
     sync();
   }
@@ -1693,7 +1707,13 @@ module.exports = plugin.defineWindow((ctx) => {
       return view.Memo(
         "root",
         `${props.sessionId}|${version.Version()}|${commitEditor.Version()}|${branchCreateEditor.Version()}|${remoteEditor.Version()}|${branchFilterEditor.Version()}`,
-        () => build(),
+        () => {
+          const t0 = perfNow();
+          const tree = build();
+          const ms = perfNow() - t0;
+          if (ms >= DIAG_BUILD_MS) diag("build", ms, state.sessionId);
+          return tree;
+        },
       );
     },
     onFocus(props) {
