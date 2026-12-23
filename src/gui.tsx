@@ -103,6 +103,12 @@ const CSS = `
 .ggc-input{background:color-mix(in srgb,currentColor 5%,transparent);border:1px solid color-mix(in srgb,currentColor 20%,transparent);color:inherit;border-radius:7px;padding:4px 8px;font:inherit;font-size:12.5px}
 .ggc-input:focus-visible{outline:none;border-color:#58a6ff;box-shadow:0 0 0 2px color-mix(in srgb,#58a6ff 25%,transparent)}
 .ggc select option{background:#ffffff;color:#14171a}
+.ggc-combo{position:relative;display:inline-block}
+.ggc-combopop{position:absolute;z-index:40;left:0;top:calc(100% + 4px);min-width:280px;max-width:360px;background:#161b22;border:1px solid color-mix(in srgb,currentColor 28%,transparent);border-radius:9px;box-shadow:0 10px 28px rgba(0,0,0,.55);padding:6px}
+.ggc-combolist{max-height:220px;overflow-y:auto;margin-top:6px;display:flex;flex-direction:column;gap:2px}
+.ggc-comborow{appearance:none;border:none;background:none;color:inherit;font:inherit;font-size:12.5px;text-align:left;padding:4px 8px;border-radius:6px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ggc-comborow--hl{background:color-mix(in srgb,#58a6ff 22%,transparent)}
+.ggc-comboempty{font-size:12px;opacity:.7;padding:4px 8px}
 .ggc-textarea{width:100%;box-sizing:border-box;min-height:46px;resize:vertical}
 .ggc-check{display:flex;gap:5px;align-items:center;font-size:12px;opacity:.85;cursor:pointer}
 .ggc-note{font-size:12px;min-height:15px;white-space:pre-line}
@@ -158,6 +164,124 @@ const FINDER_PAGE = 10
 type FinderRpc = () => {
   repoSearch: (input: { root: string; resume: boolean }) => Promise<RepoSearchOut>
   repoSelect: (input: { path: string; sessionID: string }) => Promise<RepoSelectOut>
+}
+
+/** A branch picker as a custom combobox: the trigger shows the picked branch,
+ *  and the popup's FIRST ROW is the quick-search field — type a few letters and
+ *  the list below narrows (the ask: the search lives INSIDE the dropdown, only
+ *  while it is open; a native <select> popup cannot host an input at all).
+ *  Keyboard: arrows move, Enter picks, Escape closes; click-outside closes. */
+export function BranchCombo(props: {
+  placeholder: string
+  value: () => string
+  onPick: (name: string) => void
+  local: () => { name: string; current?: boolean }[]
+  remote: () => { name: string; current?: boolean }[]
+  excludeCurrent?: boolean
+}) {
+  const [open, setOpen] = createSignal(false)
+  const [q, setQ] = createSignal("")
+  const [hl, setHl] = createSignal(0)
+  let el: HTMLSpanElement | undefined
+
+  const rows = createMemo(() => {
+    const needle = q().trim().toLowerCase()
+    const match = (n: string) => !needle || n.toLowerCase().includes(needle)
+    const out: { name: string; label: string }[] = []
+    for (const b of props.local()) {
+      if (props.excludeCurrent && b.current) continue
+      if (match(b.name)) out.push({ name: b.name, label: b.name + (b.current ? " · current" : "") })
+    }
+    for (const b of props.remote()) {
+      if (match(b.name)) out.push({ name: b.name, label: `${b.name} (remote)` })
+    }
+    return out
+  })
+
+  createEffect(() => {
+    if (!open() || typeof document === "undefined") return
+    const onDown = (e: Event) => {
+      if (el && !el.contains(e.target as Node)) setOpen(false)
+    }
+    document.addEventListener("pointerdown", onDown)
+    onCleanup(() => document.removeEventListener("pointerdown", onDown))
+  })
+
+  function pick(name: string) {
+    props.onPick(name)
+    setOpen(false)
+    setQ("")
+    setHl(0)
+  }
+
+  return (
+    <span class="ggc-combo" ref={(r) => (el = r)}>
+      <button
+        type="button"
+        class="ggc-btn"
+        style={{ "max-width": "185px", overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }}
+        aria-haspopup="listbox"
+        aria-expanded={open()}
+        title={props.value() || props.placeholder}
+        onClick={() => setOpen(!open())}
+      >
+        {props.value() || props.placeholder}
+      </button>
+      <Show when={open()}>
+        <div class="ggc-combopop">
+          <input
+            class="ggc-input"
+            style={{ width: "100%", "box-sizing": "border-box" }}
+            placeholder="Quick search branches…"
+            value={q()}
+            onInput={(e) => {
+              setQ(e.currentTarget.value)
+              setHl(0)
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowDown") {
+                e.preventDefault()
+                setHl((h) => Math.min(h + 1, rows().length - 1))
+              } else if (e.key === "ArrowUp") {
+                e.preventDefault()
+                setHl((h) => Math.max(h - 1, 0))
+              } else if (e.key === "Enter") {
+                e.preventDefault()
+                const hit = rows()[hl()]
+                if (hit) pick(hit.name)
+              } else if (e.key === "Escape") {
+                setOpen(false)
+              }
+            }}
+          />
+          <div class="ggc-combolist" role="listbox">
+            <For each={rows()}>
+              {(r, i) => (
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={i() === hl()}
+                  class="ggc-comborow"
+                  classList={{ "ggc-comborow--hl": i() === hl() }}
+                  title={r.name}
+                  onMouseEnter={() => setHl(i())}
+                  onMouseDown={(e) => {
+                    e.preventDefault()
+                    pick(r.name)
+                  }}
+                >
+                  {r.label}
+                </button>
+              )}
+            </For>
+            <Show when={rows().length === 0}>
+              <div class="ggc-comboempty">No branches match “{q()}”</div>
+            </Show>
+          </div>
+        </div>
+      </Show>
+    </span>
+  )
 }
 
 export function RepoFinder(props: {
@@ -499,15 +623,6 @@ export default Plugin.define({
       const [strategy, setStrategy] = createSignal<"ff" | "rebase" | "merge">("ff")
       const [switchSel, setSwitchSel] = createSignal("")
       const [mergeSel, setMergeSel] = createSignal("")
-      // Quick-search for the branch pickers: one query narrows BOTH dropdowns
-      // (switch and merge) at once — type a few letters, pick from what's left.
-      const [branchQuery, setBranchQuery] = createSignal("")
-      const branchMatch = (name: string, query: string) => {
-        const q = query.trim().toLowerCase()
-        return !q || name.toLowerCase().includes(q)
-      }
-      const localBranches = createMemo(() => branches().local.filter((b) => branchMatch(b.name, branchQuery())))
-      const remoteBranches = createMemo(() => branches().remote.filter((b) => branchMatch(b.name, branchQuery())))
       const [newBranch, setNewBranch] = createSignal("")
       const [remoteUrl, setRemoteUrl] = createSignal("")
       const [diffPath, setDiffPath] = createSignal<string | null>(null)
@@ -1065,31 +1180,9 @@ export default Plugin.define({
                     <span class="ggc-chev">{collapsedCards()["branch"] ? "▸" : "▾"}</span>
                     <span class="ggc-label">Branch</span>
                   </button>
-                  <div class="ggc-row">
-                    <input
-                      class="ggc-input"
-                      style={{ "min-width": "0", flex: "1" }}
-                      placeholder="Quick search branches…"
-                      value={branchQuery()}
-                      onInput={(e) => setBranchQuery(e.currentTarget.value)}
-                    />
-                    <Show when={branchQuery().trim() !== ""}>
-                      <button class="ggc-btn ggc-mini" title="Clear the branch quick search" onClick={() => setBranchQuery("")}>
-                        ✕
-                      </button>
-                    </Show>
-                  </div>
                   <div class="ggc-sub">Switch to another branch</div>
                   <div class="ggc-row">
-                    <select class="ggc-btn" style={{ "max-width": "185px" }} value={switchSel()} onInput={(e) => setSwitchSel(e.currentTarget.value)}>
-                      <option value="">Choose a branch…</option>
-                      <For each={localBranches()}>
-                        {(branch) => <option value={branch.name}>{branch.name}{branch.current ? " · current" : ""}</option>}
-                      </For>
-                      <For each={remoteBranches()}>
-                        {(branch) => <option value={branch.name}>{branch.name} (remote)</option>}
-                      </For>
-                    </select>
+                    <BranchCombo placeholder="Choose a branch…" value={switchSel()} onPick={(n) => setSwitchSel(n)} local={() => branches().local} remote={() => branches().remote} />
                     <button
                       class="ggc-btn"
                       disabled={busy() || switchSel() === ""}
@@ -1131,15 +1224,7 @@ export default Plugin.define({
                   </div>
                   <div class="ggc-sub">Merge another branch into “{s().branch ?? "HEAD"}”</div>
                   <div class="ggc-row">
-                    <select class="ggc-btn" style={{ "max-width": "185px" }} value={mergeSel()} onInput={(e) => setMergeSel(e.currentTarget.value)}>
-                      <option value="">Choose a branch to merge…</option>
-                      <For each={localBranches().filter((branch) => !branch.current)}>
-                        {(branch) => <option value={branch.name}>{branch.name}</option>}
-                      </For>
-                      <For each={remoteBranches()}>
-                        {(branch) => <option value={branch.name}>{branch.name} (remote)</option>}
-                      </For>
-                    </select>
+                    <BranchCombo placeholder="Choose a branch to merge…" value={mergeSel()} onPick={(n) => setMergeSel(n)} local={() => branches().local} remote={() => branches().remote} excludeCurrent />
                     <button
                       class="ggc-btn"
                       disabled={busy() || mergeSel() === ""}
