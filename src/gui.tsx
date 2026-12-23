@@ -104,7 +104,7 @@ const CSS = `
 .ggc-input:focus-visible{outline:none;border-color:#58a6ff;box-shadow:0 0 0 2px color-mix(in srgb,#58a6ff 25%,transparent)}
 .ggc select option{background:#ffffff;color:#14171a}
 .ggc-combo{position:relative;display:inline-block}
-.ggc-combopop{position:absolute;z-index:40;left:0;top:calc(100% + 4px);min-width:280px;max-width:360px;background:#161b22;border:1px solid color-mix(in srgb,currentColor 28%,transparent);border-radius:9px;box-shadow:0 10px 28px rgba(0,0,0,.55);padding:6px}
+.ggc-combopop{position:fixed;z-index:40;min-width:280px;max-width:360px;background:#161b22;border:1px solid color-mix(in srgb,currentColor 28%,transparent);border-radius:9px;box-shadow:0 10px 28px rgba(0,0,0,.55);padding:6px}
 .ggc-combolist{max-height:220px;overflow-y:auto;margin-top:6px;display:flex;flex-direction:column;gap:2px}
 .ggc-comborow{appearance:none;border:none;background:none;color:inherit;font:inherit;font-size:12.5px;text-align:left;padding:4px 8px;border-radius:6px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ggc-comborow--hl{background:color-mix(in srgb,#58a6ff 22%,transparent)}
@@ -182,7 +182,45 @@ export function BranchCombo(props: {
   const [open, setOpen] = createSignal(false)
   const [q, setQ] = createSignal("")
   const [hl, setHl] = createSignal(0)
+  // viewport coordinates for the popup: fixed positioning escapes the card's
+  // overflow:hidden and the scroll column's overflow:auto, which clipped an
+  // absolutely-positioned popup to a sliver (field-reported)
+  const [pos, setPos] = createSignal<{ left: number; top: number; width: number } | null>(null)
   let el: HTMLSpanElement | undefined
+  let pop: HTMLDivElement | undefined
+
+  function openCombo() {
+    if (typeof document !== "undefined" && el) {
+      const r = el.getBoundingClientRect()
+      setPos({ left: Math.max(8, r.left), top: r.bottom + 4, width: Math.max(r.width, 280) })
+    }
+    setOpen(true)
+  }
+
+  // once painted, flip the popup above the trigger when it would overflow the
+  // viewport bottom, and close it whenever the page scrolls under it
+  createEffect(() => {
+    if (!open() || typeof document === "undefined") return
+    const onDown = (e: Event) => {
+      if (el && !el.contains(e.target as Node)) setOpen(false)
+    }
+    const onScroll = () => setOpen(false)
+    document.addEventListener("pointerdown", onDown)
+    window.addEventListener("scroll", onScroll, true)
+    onCleanup(() => {
+      document.removeEventListener("pointerdown", onDown)
+      window.removeEventListener("scroll", onScroll, true)
+    })
+  })
+
+  createEffect(() => {
+    if (!open() || !pop || typeof document === "undefined") return
+    const r = pop.getBoundingClientRect()
+    if (r.bottom > window.innerHeight - 8 && el) {
+      const t = el.getBoundingClientRect()
+      setPos((p) => (p ? { ...p, top: Math.max(8, t.top - r.height - 4) } : p))
+    }
+  })
 
   const rows = createMemo(() => {
     const needle = q().trim().toLowerCase()
@@ -198,20 +236,12 @@ export function BranchCombo(props: {
     return out
   })
 
-  createEffect(() => {
-    if (!open() || typeof document === "undefined") return
-    const onDown = (e: Event) => {
-      if (el && !el.contains(e.target as Node)) setOpen(false)
-    }
-    document.addEventListener("pointerdown", onDown)
-    onCleanup(() => document.removeEventListener("pointerdown", onDown))
-  })
-
   function pick(name: string) {
     props.onPick(name)
     setOpen(false)
     setQ("")
     setHl(0)
+    setPos(null)
   }
 
   return (
@@ -223,12 +253,20 @@ export function BranchCombo(props: {
         aria-haspopup="listbox"
         aria-expanded={open()}
         title={props.value() || props.placeholder}
-        onClick={() => setOpen(!open())}
+        onClick={() => (open() ? setOpen(false) : openCombo())}
       >
         {props.value() || props.placeholder}
       </button>
       <Show when={open()}>
-        <div class="ggc-combopop">
+        <div
+          class="ggc-combopop"
+          ref={(r) => (pop = r)}
+          style={{
+            left: `${pos()?.left ?? 0}px`,
+            top: `${pos()?.top ?? 0}px`,
+            "min-width": `${pos()?.width ?? 280}px`,
+          }}
+        >
           <input
             class="ggc-input"
             style={{ width: "100%", "box-sizing": "border-box" }}
