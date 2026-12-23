@@ -131,6 +131,11 @@ current root:
   up (stopping at the workspace folder — or at the drive root when the selected
   repository lives outside the workspace), and every crumb jumps straight there.
   Searching a selected repo's parents never re-roots the panel.
+- Every major card (Sync, Changes, Branch, History, Search subfolders) has a
+  clickable header that **collapses it**, and the collapsed state is sticky in
+  the browser's localStorage — collapse what you don't use and it stays collapsed
+  across reloads. The panel column itself scrolls when the cards outgrow the
+  window.
 - **Select** makes that repository the panel root for every action, and — in Desktop —
   writes a session instruction entry (`prudentdev.git-control.repository`) so the model
   sees the selected repository in its context. **Back to workspace** clears both.

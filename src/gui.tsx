@@ -7,6 +7,33 @@ import type { BranchesOut, CommitOut, DiffOut, LogOut, OperateOut, RepoSearchOut
 
 const CREDIT = "Epic Visual Git · PrudentDev · https://PrudentDev.com"
 
+// Card collapse state, sticky per browser profile (the Desktop renderer's
+// localStorage). Module-level so every panel instance and the finder card share
+// one view of it; unavailable storage (non-browser hosts, private mode) simply
+// degrades to session-only collapse.
+const COLLAPSE_KEY = "ggc.collapsedCards.v1"
+function readCollapsed(): Record<string, boolean> {
+  try {
+    const ls = (globalThis as { localStorage?: { getItem(k: string): string | null } }).localStorage
+    return ls ? (JSON.parse(ls.getItem(COLLAPSE_KEY) ?? "{}") as Record<string, boolean>) : {}
+  } catch {
+    return {}
+  }
+}
+const [collapsedCards, setCollapsedCards] = createSignal<Record<string, boolean>>(readCollapsed())
+function toggleCard(id: string) {
+  setCollapsedCards((prev) => {
+    const next = { ...prev, [id]: !prev[id] }
+    try {
+      const ls = (globalThis as { localStorage?: { setItem(k: string, v: string): void } }).localStorage
+      ls?.setItem(COLLAPSE_KEY, JSON.stringify(next))
+    } catch {
+      // storage unavailable: the collapse still applies for this session
+    }
+    return next
+  })
+}
+
 /** Rename display paths like "a/{old => new}/b.txt" -> a usable pathspec. */
 function realPath(display: string): string {
   const braces = display.replace(/\{[^}]* => ([^}]*)\}/g, "$1").replace(/\/\/+/g, "/")
@@ -25,6 +52,12 @@ const CSS = `
 .ggc-crumb:disabled{cursor:default}
 .ggc-crumb--cur{opacity:.95;color:#58a6ff;font-weight:700}
 .ggc-sep{opacity:.35;padding:0 1px}
+.ggc-root>*{flex-shrink:0}
+.ggc-cardhead{appearance:none;border:none;background:none;color:inherit;display:flex;align-items:center;gap:7px;cursor:pointer;padding:0;margin:0;font:inherit;text-align:left;width:100%}
+.ggc-cardhead:hover .ggc-label{opacity:.9}
+.ggc-chev{flex:none;width:10px;font-size:10px;opacity:.55;text-align:center}
+.ggc-card--off>*:not(.ggc-cardhead){display:none}
+.ggc-card--off{padding-bottom:9px}
 .ggc-card{position:relative;overflow:hidden;border:1px solid color-mix(in srgb,currentColor 14%,transparent);border-radius:12px;padding:11px;display:flex;flex-direction:column;gap:8px;background:linear-gradient(168deg,color-mix(in srgb,currentColor 6%,transparent),transparent 65%),color-mix(in srgb,currentColor 2%,transparent);box-shadow:0 6px 18px -14px rgba(0,0,0,.7)}
 .ggc-card::before{content:"";position:absolute;left:0;right:0;top:0;height:2px;background:linear-gradient(90deg,transparent,#58a6ff,#3fb950,transparent);opacity:.7}
 .ggc-label{display:flex;align-items:center;gap:6px;font-size:10.5px;letter-spacing:.09em;text-transform:uppercase;opacity:.6;font-weight:700}
@@ -193,8 +226,11 @@ export function RepoFinder(props: {
   }
 
   return (
-    <div class="ggc-card">
-      <div class="ggc-label">Search subfolders…</div>
+    <div class="ggc-card" classList={{ "ggc-card--off": !!collapsedCards()["finder"] }}>
+      <button class="ggc-cardhead" aria-expanded={!collapsedCards()["finder"]} title="Collapse or expand the search card" onClick={() => toggleCard("finder")}>
+        <span class="ggc-chev">{collapsedCards()["finder"] ? "▸" : "▾"}</span>
+        <span class="ggc-label">Search subfolders…</span>
+      </button>
       <div class="ggc-crumbs" style={{ "margin-top": "-4px" }}>
         <button
           class="ggc-btn ggc-mini"
@@ -766,8 +802,11 @@ export default Plugin.define({
                   </div>
                 </Show>
 
-                <div class="ggc-card">
-                  <div class="ggc-label">Sync</div>
+                <div class="ggc-card" classList={{ "ggc-card--off": !!collapsedCards()["sync"] }}>
+                  <button class="ggc-cardhead" aria-expanded={!collapsedCards()["sync"]} title="Collapse or expand the sync card" onClick={() => toggleCard("sync")}>
+                    <span class="ggc-chev">{collapsedCards()["sync"] ? "▸" : "▾"}</span>
+                    <span class="ggc-label">Sync</span>
+                  </button>
                   <div class="ggc-row">
                     <button class="ggc-btn" disabled={busy()} onClick={() => act("Fetch", () => rpc().fetch({ directory: dir() }))}>
                       Fetch
@@ -841,13 +880,16 @@ export default Plugin.define({
                   </Show>
                 </div>
 
-                <div class="ggc-card">
-                  <div class="ggc-label">
-                    Changes · {s().staged} staged, {s().unstaged} modified, {s().untracked} untracked
-                    <Show when={conflictCount(s().files) > 0}>
-                      <span class="ggc-bad">, {conflictCount(s().files)} conflicted</span>
-                    </Show>
-                  </div>
+                <div class="ggc-card" classList={{ "ggc-card--off": !!collapsedCards()["changes"] }}>
+                  <button class="ggc-cardhead" aria-expanded={!collapsedCards()["changes"]} title="Collapse or expand the changes card" onClick={() => toggleCard("changes")}>
+                    <span class="ggc-chev">{collapsedCards()["changes"] ? "▸" : "▾"}</span>
+                    <span class="ggc-label">
+                      Changes · {s().staged} staged, {s().unstaged} modified, {s().untracked} untracked
+                      <Show when={conflictCount(s().files) > 0}>
+                        <span class="ggc-bad">, {conflictCount(s().files)} conflicted</span>
+                      </Show>
+                    </span>
+                  </button>
                   <div class="ggc-row">
                     <button class="ggc-btn" disabled={busy()} onClick={() => act("Stage all", () => rpc().stage({ directory: dir(), paths: [] }))}>
                       Stage all
@@ -961,8 +1003,11 @@ export default Plugin.define({
                   </div>
                 </div>
 
-                <div class="ggc-card">
-                  <div class="ggc-label">Branch</div>
+                <div class="ggc-card" classList={{ "ggc-card--off": !!collapsedCards()["branch"] }}>
+                  <button class="ggc-cardhead" aria-expanded={!collapsedCards()["branch"]} title="Collapse or expand the branch card" onClick={() => toggleCard("branch")}>
+                    <span class="ggc-chev">{collapsedCards()["branch"] ? "▸" : "▾"}</span>
+                    <span class="ggc-label">Branch</span>
+                  </button>
                   <div class="ggc-sub">Switch to another branch</div>
                   <div class="ggc-row">
                     <select class="ggc-btn" style={{ "max-width": "185px" }} value={switchSel()} onInput={(e) => setSwitchSel(e.currentTarget.value)}>
@@ -1035,8 +1080,11 @@ export default Plugin.define({
                   </div>
                 </div>
 
-                <div class="ggc-card">
-                  <div class="ggc-label">History</div>
+                <div class="ggc-card" classList={{ "ggc-card--off": !!collapsedCards()["history"] }}>
+                  <button class="ggc-cardhead" aria-expanded={!collapsedCards()["history"]} title="Collapse or expand the history card" onClick={() => toggleCard("history")}>
+                    <span class="ggc-chev">{collapsedCards()["history"] ? "▸" : "▾"}</span>
+                    <span class="ggc-label">History</span>
+                  </button>
                   <Show when={note()}>
                     <div class="ggc-note" classList={{ "ggc-ok": !!note() && !note().includes("✗"), "ggc-bad": note().includes("✗") }}>
                       {note()}
