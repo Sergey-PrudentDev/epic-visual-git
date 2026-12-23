@@ -49,6 +49,12 @@ module.exports = plugin.defineWindow((ctx) => {
     log: null, // History commits once loaded
     logOpen: false,
     createOpen: false,
+    finderOpen: false, // the "Search subfolders…" card
+    finderRoot: "", // folder being searched ("" follows the panel root)
+    finderOut: null, // RepoSearchOut once loaded
+    finderBusy: false,
+    finderErr: "",
+    finderPage: 0,
     pullStrategy: "ff",
     stageAll: false,
   };
@@ -117,7 +123,18 @@ module.exports = plugin.defineWindow((ctx) => {
     refreshing = true;
     try {
       const status = await call("status", {});
-      if (!disposed) assign(() => { state.status = status; state.loadError = ""; });
+      if (!disposed) {
+        // The overridden repository ITSELF answered not-a-repo — it truly
+        // vanished: fall back to the workspace and drop the server-side
+        // selection so it cannot resurrect (the old window's rule).
+        if (status && !status.isRepo && state.root && state.root !== state.directory) {
+          assign(() => { state.root = state.directory; });
+          void call("repoClear", { sessionID: state.sessionId }).catch(() => {});
+          queueRefresh();
+          return;
+        }
+        assign(() => { state.status = status; state.loadError = ""; });
+      }
     } catch (err) {
       if (!disposed) assign(() => { state.loadError = err.message || String(err); });
     } finally {
@@ -195,6 +212,12 @@ module.exports = plugin.defineWindow((ctx) => {
         state.log = null;
         state.logOpen = false;
         state.createOpen = false;
+        state.finderOpen = false;
+        state.finderRoot = "";
+        state.finderOut = null;
+        state.finderBusy = false;
+        state.finderErr = "";
+        state.finderPage = 0;
       });
       rootReady = adoptRoot(sessionId);
     }
@@ -350,6 +373,106 @@ module.exports = plugin.defineWindow((ctx) => {
       branchCreateEditor.SetText("");
       mutate(() => { state.createOpen = false; });
     }
+  }
+
+  // ------------------------------------------------- subfolder repository --
+  // The old window's "Search subfolders…" card: the server walks breadth-first
+  // under a ~1s budget and keeps a short-lived session per root, so "Search
+  // deeper" resumes the saved frontier and reopening the card within the TTL
+  // is served from cache. Picking a hit re-roots the panel AND writes the
+  // session instruction the server replays on every later adopt.
+  const FINDER_PAGE = 10;
+
+  function pathParent(p) {
+    const norm = String(p || "").replace(/[\\/]+$/, "");
+    if (!norm) return null;
+    if (/^[A-Za-z]:$/.test(norm)) return null; // a drive root has no parent
+    const idx = Math.max(norm.lastIndexOf("/"), norm.lastIndexOf("\\"));
+    if (idx < 0) return null;
+    const parent = norm.slice(0, idx);
+    if (!parent) return null;
+    return /^[A-Za-z]:$/.test(parent) ? `${parent}\\` : parent;
+  }
+
+  function samePath(a, b) {
+    const norm = (s) => String(s || "").replace(/[\\/]+$/, "").toLowerCase();
+    return norm(a) === norm(b);
+  }
+
+  async function runFinder(resume) {
+    if (state.finderBusy || disposed) return;
+    mutate(() => { state.finderBusy = true; state.finderErr = ""; });
+    try {
+      const root = state.finderRoot || state.root || state.directory;
+      const out = await call("repoSearch", { root, resume: !!resume });
+      if (disposed) return;
+      mutate(() => {
+        state.finderOut = out;
+        state.finderPage = 0;
+        state.finderBusy = false;
+      });
+    } catch (err) {
+      if (disposed) return;
+      mutate(() => {
+        state.finderBusy = false;
+        state.finderErr = err.message || String(err);
+      });
+    }
+  }
+
+  function toggleFinder() {
+    const open = !state.finderOpen;
+    mutate(() => {
+      state.finderOpen = open;
+      if (open) {
+        state.finderRoot = "";
+        state.finderOut = null;
+        state.finderErr = "";
+        state.finderPage = 0;
+      }
+    });
+    if (open) void runFinder(true);
+  }
+
+  async function pickFinder(path) {
+    if (state.finderBusy || disposed) return;
+    mutate(() => { state.finderBusy = true; state.finderErr = ""; });
+    try {
+      const out = await call("repoSelect", { path, sessionID: state.sessionId });
+      if (disposed) return;
+      if (out && out.ok) {
+        mutate(() => {
+          state.root = (out && out.path) || path;
+          state.finderRoot = "";
+          state.finderBusy = false;
+        });
+        sync(); // re-read status and branches at the new root
+      } else {
+        mutate(() => {
+          state.finderBusy = false;
+          state.finderErr = (out && out.message) || "select failed";
+        });
+      }
+    } catch (err) {
+      if (disposed) return;
+      mutate(() => {
+        state.finderBusy = false;
+        state.finderErr = err.message || String(err);
+      });
+    }
+  }
+
+  // "Back to workspace": drop the override locally AND the server-side session
+  // entry, then re-read at the workspace folder.
+  async function clearRootOverride() {
+    try {
+      await call("repoClear", { sessionID: state.sessionId });
+    } catch (_) {
+      // best effort; the local override still clears
+    }
+    if (disposed) return;
+    mutate(() => { state.root = state.directory; });
+    sync();
   }
 
   // ---------------------------------------------------------- porcelain --
@@ -665,18 +788,30 @@ module.exports = plugin.defineWindow((ctx) => {
     );
   }
 
+  // Same watchdog insurance as the diff pane: a pathological working tree
+  // (thousands of changed files) must never render row-per-file. Bulk staging
+  // is unaffected — it passes every path to the server, not the rendered rows.
+  const FILE_ROW_CAP = 300;
   function fileList(st, busy) {
     if (!st.files.length) {
       return ui.text("Working tree clean", { size: 12, color: "text-weaker", py: 6 });
     }
+    const capped = st.files.length > FILE_ROW_CAP;
+    const shown = capped ? st.files.slice(0, FILE_ROW_CAP) : st.files;
     return ui.col(
       { gap: 0, scrollY: true, grow: 1, border: "border-weak", radius: 6 },
       ui.each(
-        st.files,
+        shown,
         (f) => f.path,
         (f) => `${f.index}${f.worktree}|${state.busy}|${state.diffPath === f.path ? "d" : ""}`,
         (f) => fileRow(f, busy),
       ),
+      capped
+        ? ui.text(
+            `… ${st.files.length - FILE_ROW_CAP} more files not shown — "Stage all" still acts on every one`,
+            { size: 11, color: "text-weaker", px: 6, py: 3, wrap: true },
+          )
+        : null,
     );
   }
 
@@ -862,11 +997,181 @@ module.exports = plugin.defineWindow((ctx) => {
     ]);
   }
 
+  // A rooted override (picked from the finder or adopted from the server) is
+  // visible and reversible: this row names it and offers the way back.
+  function rootOverrideRow() {
+    return ui.row({ gap: 6, align: "center" }, [
+      ui.text("Rooted at", { size: 11, color: "text-weaker" }),
+      ui.text(state.root, { mono: true, size: 11, color: "text-weak", truncate: true, grow: 1, help: state.root }),
+      ui.button({
+        text: "Back to workspace",
+        size: "small",
+        variant: "ghost",
+        disabled: state.busy !== "",
+        onPress: () => void clearRootOverride(),
+      }),
+    ]);
+  }
+
+  function finderRow(busy) {
+    return ui.row({ gap: 6, align: "center" }, [
+      ui.button({
+        text: state.finderOpen ? "Hide repository search" : "Search subfolders…",
+        size: "small",
+        variant: "ghost",
+        disabled: busy || state.finderBusy,
+        onPress: () => toggleFinder(),
+      }),
+    ]);
+  }
+
+  function finderCard(busy) {
+    const root = state.finderRoot || state.root || state.directory;
+    const out = state.finderOut;
+    const head = [
+      ui.text(root, { mono: true, size: 11, color: "text-weak", truncate: true, grow: 1, help: root }),
+      ui.button({
+        text: "↑",
+        size: "small",
+        variant: "ghost",
+        disabled: busy || state.finderBusy || samePath(root, state.directory) || !pathParent(root),
+        help: "Search one folder up, toward the workspace",
+        onPress: () => {
+          const parent = pathParent(root);
+          if (!parent) return;
+          mutate(() => { state.finderRoot = parent; state.finderOut = null; });
+          void runFinder(true);
+        },
+      }),
+      !samePath(root, state.directory)
+        ? ui.button({
+            text: "workspace",
+            size: "small",
+            variant: "ghost",
+            disabled: busy || state.finderBusy,
+            help: "Search the workspace folder itself",
+            onPress: () => {
+              mutate(() => { state.finderRoot = ""; state.finderOut = null; });
+              void runFinder(true);
+            },
+          })
+        : null,
+      ui.iconButton({
+        icon: "close",
+        label: "Close search",
+        help: "Close the search card",
+        variant: "ghost",
+        size: "small",
+        onPress: () => mutate(() => { state.finderOpen = false; }),
+      }),
+    ];
+    const body = [];
+    if (state.finderErr) {
+      body.push(ui.text(state.finderErr, { size: 11, color: "status-danger", wrap: true }));
+    }
+    if (!out) {
+      body.push(
+        state.finderBusy
+          ? ui.shimmer("Searching…", { color: "text-weak" })
+          : ui.text(
+              "Looks for .git folders under this root. A pass searches as deep as it can in ~1 second; \"Search deeper\" continues where the budget stopped. Results stay cached for a minute.",
+              { size: 11, color: "text-weaker", wrap: true },
+            ),
+      );
+    } else {
+      const repos = out.repos || [];
+      const hint =
+        `${repos.length} repositor${repos.length === 1 ? "y" : "ies"} · ${out.elapsedMs}ms · depth ${out.depthReached}` +
+        (out.cached ? ` · cached ${Math.max(0, Math.round((out.ageMs || 0) / 1000))}s ago` : "") +
+        (out.capped ? " · capped at 500" : "");
+      body.push(ui.text(hint, { size: 11, color: "text-weak", wrap: true }));
+      if (!repos.length) {
+        body.push(ui.text("None found", { size: 12, color: "text-weaker" }));
+      } else {
+        const pages = Math.max(1, Math.ceil(repos.length / FINDER_PAGE));
+        const page = Math.min(state.finderPage, pages - 1);
+        const slice = repos.slice(page * FINDER_PAGE, page * FINDER_PAGE + FINDER_PAGE);
+        body.push(
+          ui.col(
+            { gap: 0, border: "border-weak", radius: 6 },
+            slice.map((hit) =>
+              ui.row({ gap: 6, align: "center", px: 6, py: 3, hover: "surface-hover" }, [
+                ui.text(hit.rel, { mono: true, size: 12, truncate: true, grow: 1, help: hit.path }),
+                ui.text(String(hit.depth), { size: 10, color: "text-weaker", w: 14 }),
+                samePath(hit.path, state.root)
+                  ? ui.text("✓ root", { size: 10, color: "status-success" })
+                  : ui.button({
+                      text: "Select",
+                      size: "small",
+                      variant: "primary",
+                      disabled: busy || state.finderBusy,
+                      help: `Make this repository the panel root: ${hit.path}`,
+                      onPress: () => void pickFinder(hit.path),
+                    }),
+              ]),
+            ),
+          ),
+        );
+        if (pages > 1) {
+          body.push(
+            ui.row({ gap: 6, align: "center" }, [
+              ui.button({
+                text: "‹",
+                size: "small",
+                variant: "ghost",
+                disabled: busy || page === 0,
+                onPress: () => mutate(() => { state.finderPage = Math.max(0, page - 1); }),
+              }),
+              ui.text(`${page + 1} / ${pages}`, { size: 11, color: "text-weak" }),
+              ui.button({
+                text: "›",
+                size: "small",
+                variant: "ghost",
+                disabled: busy || page >= pages - 1,
+                onPress: () => mutate(() => { state.finderPage = Math.min(pages - 1, page + 1); }),
+              }),
+            ]),
+          );
+        }
+      }
+      body.push(
+        ui.row({ gap: 6, align: "center" }, [
+          !out.done
+            ? ui.button({
+                text: "Search deeper",
+                size: "small",
+                variant: "outline",
+                disabled: busy || state.finderBusy,
+                loading: state.finderBusy,
+                help: "Continue the walk from where the last ~1s pass stopped",
+                onPress: () => void runFinder(true),
+              })
+            : ui.button({
+                text: "Rescan",
+                size: "small",
+                variant: "outline",
+                disabled: busy || state.finderBusy,
+                loading: state.finderBusy,
+                help: "Discard the cached session and walk again from scratch",
+                onPress: () => void runFinder(false),
+              }),
+        ]),
+      );
+    }
+    return ui.col({ gap: 6, border: "border-weak", radius: 6, pad: 8 }, [
+      ui.row({ gap: 6, align: "center" }, head),
+      ...body,
+    ]);
+  }
+
   function build() {
     const st = state.status;
     const busy = state.busy !== "";
     const children = [header(st, busy)];
     if (st && st.isRepo && state.createOpen) children.push(createRow(busy));
+    if (st && st.isRepo && state.root && !samePath(state.root, state.directory)) {
+      children.push(rootOverrideRow());
+    }
     children.push(ui.divider());
     if (st && st.merging) children.push(mergeBanner(busy));
     if (state.loadError && !st) children.push(loadErrorRow());
@@ -882,6 +1187,10 @@ module.exports = plugin.defineWindow((ctx) => {
       if (state.logOpen) children.push(historySection(busy));
       children.push(ui.divider());
       children.push(commitRow(busy));
+    }
+    if (st) {
+      children.push(finderRow(busy));
+      if (state.finderOpen) children.push(finderCard(busy));
     }
     if (state.lastOp) children.push(opRow());
     return ui.col({ pad: 10, gap: 8, h: "full" }, children);
