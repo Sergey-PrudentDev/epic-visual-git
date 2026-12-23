@@ -927,7 +927,7 @@ module.exports = plugin.defineWindow((ctx) => {
     );
   }
 
-  function commitRow(busy) {
+  function commitRow(busy, st) {
     return ui.col({ gap: 6 }, [
       ui.field({
         editor: commitEditor,
@@ -944,7 +944,7 @@ module.exports = plugin.defineWindow((ctx) => {
         }),
         ui.spacer(),
         ui.button({
-          text: "Commit",
+          text: st && st.merging ? "Commit merge" : "Commit",
           icon: "check",
           variant: "submit",
           size: "small",
@@ -1356,7 +1356,7 @@ module.exports = plugin.defineWindow((ctx) => {
       if (state.diffPath) children.push(diffSection());
       if (state.logOpen) children.push(historySection(busy));
       children.push(ui.divider());
-      children.push(commitRow(busy));
+      children.push(commitRow(busy, st));
     }
     if (st) {
       children.push(finderRow(busy));
