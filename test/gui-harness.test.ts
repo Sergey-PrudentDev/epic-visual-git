@@ -117,6 +117,29 @@ const guiSrc = readFileSync(path.join(repoRoot, "src/gui.tsx"), "utf8");
 assert.ok(guiSrc.includes("Quick search branches"), "branch quick-search input present in the panel");
 assert.ok(guiSrc.includes(".ggc select option{background:#ffffff;color:#14171a}"), "select popup options carry explicit readable colors");
 
+// v0.5.15 (Serge, 2026-12-23: "the dropdowns for the Switch and Merge branch
+// are not showing"): the popup must be portaled under document.body — a host
+// wrapper's transform/contain clips AND displaces an in-panel fixed popup —
+// the placement geometry must come from the pure unit-tested helpers, and
+// scroll must REPOSITION the popup, never close it (0.5.14 closed on any
+// scroll; a host's programmatic scroll killed the dropdown at once).
+assert.ok(guiSrc.includes('import { render } from "solid-js/web"'), "the popup portals through solid-js/web render");
+assert.ok(guiSrc.includes("document.body.appendChild(portal)"), "the popup host is appended under document.body");
+assert.ok(guiSrc.includes('from "./combo-placement.js"'), "placement geometry comes from the pure helpers");
+assert.ok(!guiSrc.includes("const onScroll = () => setOpen(false)"), "scroll never closes the popup (0.5.14 regression)");
+
+// v0.5.15 (Serge, 2026-12-23, on the Sync card: "wouldn't have to take up as
+// much vertical space if the Pull Request button was moved to the left of the
+// Push"): the PR button shares the Fetch/Pull/Push action row, left of Push;
+// the no-remote "set origin" row keeps its place under the card
+assert.ok(
+  /<span class="ggc-spacer" \/>\s*\{?\s*\/?\*?[^]*?<Show when=\{s\(\)\.remotes\.length > 0\}>[\s\S]{0,600}?Pull Request ↗[\s\S]{0,300}?<\/Show>\s*<button\s*\n\s*class="ggc-btn ggc-btn--primary"/.test(
+    guiSrc,
+  ),
+  "Pull Request sits in the Sync action row, left of Push",
+);
+assert.ok(guiSrc.includes("when={s().remotes.length === 0}"), "the no-remote origin row still renders");
+
 // (b) the panel really renders
 const panels = (added.get("panel") ?? []) as { render: (props: unknown) => unknown }[];
 assert.ok(panels.length >= 1, "GUI part registers the side panel");

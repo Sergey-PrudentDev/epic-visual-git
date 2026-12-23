@@ -1,7 +1,9 @@
-import { createEffect, createMemo, createSignal, ErrorBoundary, For, onCleanup, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, ErrorBoundary, For, onCleanup, Show, untrack } from "solid-js"
+import { render } from "solid-js/web"
 import { Command, MenuItem, Panel, Plugin, type PanelTab } from "@opencode/plugin/gui"
 import { GitControl } from "./rpc.js"
 import { GIT_SLASH_NAME } from "./names.js"
+import { comboDisplacement, comboPlacement } from "./combo-placement.js"
 import { finderAtTop, finderCrumbs, pathParent, pathSame } from "./paths.js"
 import type { BranchesOut, CommitOut, DiffOut, LogOut, OperateOut, RepoSearchOut, RepoSelectOut, ShowOut, StatusOut } from "./rpc.js"
 
@@ -155,6 +157,20 @@ const CSS = `
 .ggc-pager{justify-content:center}
 `
 
+// The branch-combobox popup lives in a body-level portal (0.5.15), outside the
+// panel tree, so it carries its own copy of its rules — the panel's <style>
+// tag can sit inside a shadow root the portal cannot see. The explicit color
+// matters: outside the panel the popup no longer inherits the panel's
+// light-on-dark text color. Kept in sync with the .ggc-combo* rules above.
+const COMBO_POPUP_CSS = `
+.ggc-combopop{position:fixed;z-index:40;min-width:280px;max-width:360px;background:#161b22;color:#e6edf3;border:1px solid color-mix(in srgb,currentColor 28%,transparent);border-radius:9px;box-shadow:0 10px 28px rgba(0,0,0,.55);padding:6px;font-size:13px;line-height:1.45}
+.ggc-combolist{max-height:220px;overflow-y:auto;margin-top:6px;display:flex;flex-direction:column;gap:2px}
+.ggc-comborow{appearance:none;border:none;background:none;color:inherit;font:inherit;font-size:12.5px;text-align:left;padding:4px 8px;border-radius:6px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ggc-comborow--hl{background:color-mix(in srgb,#58a6ff 22%,transparent)}
+.ggc-comboempty{font-size:12px;opacity:.7;padding:4px 8px}
+.ggc-input{background:color-mix(in srgb,currentColor 5%,transparent);border:1px solid color-mix(in srgb,currentColor 20%,transparent);color:inherit;border-radius:7px;padding:4px 8px;font:inherit;font-size:12.5px}
+`
+
 // The "Search subfolders…" card: discovers git repositories under a root with
 // a budgeted server-side walk, shows them in a paged table, and lets the user
 // make one the panel's root. Reopening (or changing root) resumes the cached
@@ -170,7 +186,19 @@ type FinderRpc = () => {
  *  and the popup's FIRST ROW is the quick-search field — type a few letters and
  *  the list below narrows (the ask: the search lives INSIDE the dropdown, only
  *  while it is open; a native <select> popup cannot host an input at all).
- *  Keyboard: arrows move, Enter picks, Escape closes; click-outside closes. */
+ *  Keyboard: arrows move, Enter picks, Escape closes; click-outside closes.
+ *
+ *  v0.5.15 (Serge, 2026-12-23: the Switch and Merge dropdowns "are not
+ *  showing"): the popup lives in a PORTAL under document.body, not inside the
+ *  panel tree. A Desktop-host wrapper ancestor carrying transform/contain/
+ *  content-visibility becomes the containing block for position:fixed, so
+ *  0.5.14's in-panel fixed coordinates landed the popup off-panel (clipped to
+ *  nothing), and 0.5.14's close-on-any-scroll killed it the instant the host
+ *  scrolled. The portal escapes every in-panel ancestor; the placement
+ *  geometry comes from the pure, unit-tested combo-placement helpers; scroll
+ *  and resize REPOSITION the popup (it closes only when the trigger leaves
+ *  the viewport); and a one-step displacement correction cancels any host
+ *  that still shifts fixed coordinates even from body. */
 export function BranchCombo(props: {
   placeholder: string
   value: () => string
@@ -188,38 +216,92 @@ export function BranchCombo(props: {
   const [pos, setPos] = createSignal<{ left: number; top: number; width: number } | null>(null)
   let el: HTMLSpanElement | undefined
   let pop: HTMLDivElement | undefined
+  let portalEl: HTMLDivElement | undefined
+  // how far a host displaced our fixed popup, measured once per open; every
+  // placement we set is shifted by the inverse so the painted popup lands on
+  // the intended viewport coordinates even under a displacing ancestor
+  let shift = { left: 0, top: 0 }
 
   function openCombo() {
     if (typeof document !== "undefined" && el) {
       const r = el.getBoundingClientRect()
-      setPos({ left: Math.max(8, r.left), top: r.bottom + 4, width: Math.max(r.width, 280) })
+      setPos(comboPlacement(r, viewportSize(), 0))
     }
     setOpen(true)
   }
 
-  // once painted, flip the popup above the trigger when it would overflow the
-  // viewport bottom, and close it whenever the page scrolls under it
+  function viewportSize() {
+    return { width: window.innerWidth, height: window.innerHeight }
+  }
+
+  // re-derive the popup placement from the trigger's CURRENT viewport rect:
+  // on scroll/resize this makes the popup follow the trigger (0.5.14 closed
+  // it on any scroll instead); close only when the trigger has left the
+  // viewport entirely and there is nothing left to anchor to
+  function placeFromTrigger() {
+    if (!el) return
+    const r = el.getBoundingClientRect()
+    if (r.bottom < 0 || r.top > window.innerHeight || r.right < 0 || r.left > window.innerWidth) {
+      setOpen(false)
+      return
+    }
+    const p = comboPlacement(r, viewportSize(), pop?.getBoundingClientRect().height ?? 0)
+    const next = { left: p.left - shift.left, top: p.top - shift.top, width: p.width }
+    // value-equality guarded: an unchanged placement must not notify, or every
+    // scroll event would churn the popup's style bindings for nothing
+    setPos((old) => (old && old.left === next.left && old.top === next.top && old.width === next.width ? old : next))
+  }
+
+  // the popup portals under document.body: no panel or host wrapper ancestor
+  // can clip or displace it from there. It carries its own <style> copy
+  // because the panel's style tag may live inside a shadow root the portal
+  // cannot see.
   createEffect(() => {
     if (!open() || typeof document === "undefined") return
-    const onDown = (e: Event) => {
-      if (el && !el.contains(e.target as Node)) setOpen(false)
-    }
-    const onScroll = () => setOpen(false)
-    document.addEventListener("pointerdown", onDown)
-    window.addEventListener("scroll", onScroll, true)
+    const portal = document.createElement("div")
+    portal.style.cssText = "position:fixed;left:0;top:0;width:0;height:0;z-index:10000"
+    document.body.appendChild(portal)
+    portalEl = portal
+    const dispose = render(() => <ComboPopup />, portal)
     onCleanup(() => {
-      document.removeEventListener("pointerdown", onDown)
-      window.removeEventListener("scroll", onScroll, true)
+      dispose()
+      portal.remove()
+      portalEl = undefined
+      pop = undefined
     })
+    // one paint-time refinement: flip with the now-known painted height, and
+    // cancel any host displacement of the fixed coordinates in a single step.
+    // The pos() read is untracked ON PURPOSE: this effect creates the portal,
+    // so making pos a dependency here plus any setPos below re-runs it in a
+    // loop that rebuilds the portal every frame — the 0.5.15 crash Serge hit
+    // (renderer dies after ~5s) was exactly that.
+    if (pop && el) {
+      const r = pop.getBoundingClientRect()
+      if (r.width > 0 || r.height > 0) {
+        const inline = untrack(() => pos()) ?? { left: 0, top: 0 }
+        shift = comboDisplacement({ left: r.left, top: r.top }, inline) ?? { left: 0, top: 0 }
+        placeFromTrigger()
+      }
+    }
   })
 
   createEffect(() => {
-    if (!open() || !pop || typeof document === "undefined") return
-    const r = pop.getBoundingClientRect()
-    if (r.bottom > window.innerHeight - 8 && el) {
-      const t = el.getBoundingClientRect()
-      setPos((p) => (p ? { ...p, top: Math.max(8, t.top - r.height - 4) } : p))
+    if (!open() || typeof document === "undefined") return
+    const onDown = (e: Event) => {
+      const t = e.target as Node
+      // the popup lives in the portal now: a press inside it must not read
+      // as click-outside on the trigger
+      if (el?.contains(t) || portalEl?.contains(t)) return
+      setOpen(false)
     }
+    document.addEventListener("pointerdown", onDown)
+    window.addEventListener("scroll", placeFromTrigger, true)
+    window.addEventListener("resize", placeFromTrigger)
+    onCleanup(() => {
+      document.removeEventListener("pointerdown", onDown)
+      window.removeEventListener("scroll", placeFromTrigger, true)
+      window.removeEventListener("resize", placeFromTrigger)
+    })
   })
 
   const rows = createMemo(() => {
@@ -244,6 +326,71 @@ export function BranchCombo(props: {
     setPos(null)
   }
 
+  function ComboPopup() {
+    return (
+      <div
+        class="ggc-combopop"
+        ref={(r) => (pop = r)}
+        style={{
+          left: `${pos()?.left ?? 0}px`,
+          top: `${pos()?.top ?? 0}px`,
+          "min-width": `${pos()?.width ?? 280}px`,
+        }}
+      >
+        <style>{COMBO_POPUP_CSS}</style>
+        <input
+          class="ggc-input"
+          style={{ width: "100%", "box-sizing": "border-box" }}
+          placeholder="Quick search branches…"
+          value={q()}
+          onInput={(e) => {
+            setQ(e.currentTarget.value)
+            setHl(0)
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "ArrowDown") {
+              e.preventDefault()
+              setHl((h) => Math.min(h + 1, rows().length - 1))
+            } else if (e.key === "ArrowUp") {
+              e.preventDefault()
+              setHl((h) => Math.max(h - 1, 0))
+            } else if (e.key === "Enter") {
+              e.preventDefault()
+              const hit = rows()[hl()]
+              if (hit) pick(hit.name)
+            } else if (e.key === "Escape") {
+              setOpen(false)
+            }
+          }}
+        />
+        <div class="ggc-combolist" role="listbox">
+          <For each={rows()}>
+            {(r, i) => (
+              <button
+                type="button"
+                role="option"
+                aria-selected={i() === hl()}
+                class="ggc-comborow"
+                classList={{ "ggc-comborow--hl": i() === hl() }}
+                title={r.name}
+                onMouseEnter={() => setHl(i())}
+                onMouseDown={(e) => {
+                  e.preventDefault()
+                  pick(r.name)
+                }}
+              >
+                {r.label}
+              </button>
+            )}
+          </For>
+          <Show when={rows().length === 0}>
+            <div class="ggc-comboempty">No branches match “{q()}”</div>
+          </Show>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <span class="ggc-combo" ref={(r) => (el = r)}>
       <button
@@ -257,67 +404,6 @@ export function BranchCombo(props: {
       >
         {props.value() || props.placeholder}
       </button>
-      <Show when={open()}>
-        <div
-          class="ggc-combopop"
-          ref={(r) => (pop = r)}
-          style={{
-            left: `${pos()?.left ?? 0}px`,
-            top: `${pos()?.top ?? 0}px`,
-            "min-width": `${pos()?.width ?? 280}px`,
-          }}
-        >
-          <input
-            class="ggc-input"
-            style={{ width: "100%", "box-sizing": "border-box" }}
-            placeholder="Quick search branches…"
-            value={q()}
-            onInput={(e) => {
-              setQ(e.currentTarget.value)
-              setHl(0)
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "ArrowDown") {
-                e.preventDefault()
-                setHl((h) => Math.min(h + 1, rows().length - 1))
-              } else if (e.key === "ArrowUp") {
-                e.preventDefault()
-                setHl((h) => Math.max(h - 1, 0))
-              } else if (e.key === "Enter") {
-                e.preventDefault()
-                const hit = rows()[hl()]
-                if (hit) pick(hit.name)
-              } else if (e.key === "Escape") {
-                setOpen(false)
-              }
-            }}
-          />
-          <div class="ggc-combolist" role="listbox">
-            <For each={rows()}>
-              {(r, i) => (
-                <button
-                  type="button"
-                  role="option"
-                  aria-selected={i() === hl()}
-                  class="ggc-comborow"
-                  classList={{ "ggc-comborow--hl": i() === hl() }}
-                  title={r.name}
-                  onMouseEnter={() => setHl(i())}
-                  onMouseDown={(e) => {
-                    e.preventDefault()
-                    pick(r.name)
-                  }}
-                >
-                  {r.label}
-                </button>
-              )}
-            </For>
-            <Show when={rows().length === 0}>
-              <div class="ggc-comboempty">No branches match “{q()}”</div>
-            </Show>
-          </div>
-        </div>
-      </Show>
     </span>
   )
 }
@@ -1035,6 +1121,19 @@ export default Plugin.define({
                       Pull
                     </button>
                     <span class="ggc-spacer" />
+                    {/* v0.5.15 (Serge, 2026-12-23): the PR button shares the
+                        Fetch/Pull/Push action row instead of spending a whole
+                        row of its own — the Sync card stays one row shorter */}
+                    <Show when={s().remotes.length > 0}>
+                      <button
+                        class="ggc-btn"
+                        disabled={busy()}
+                        title="Open your git host's pull-request page in the browser with this branch selected"
+                        onClick={() => void openPullRequest()}
+                      >
+                        Pull Request ↗
+                      </button>
+                    </Show>
                     <button
                       class="ggc-btn ggc-btn--primary"
                       disabled={busy()}
@@ -1050,41 +1149,26 @@ export default Plugin.define({
                           : "Merge: always joins the branches with a merge commit — easiest to undo, busier history."}
                     </div>
                   </div>
-                  <Show
-                    when={s().remotes.length > 0}
-                    fallback={
-                      <div class="ggc-row">
-                        <input
-                          class="ggc-input"
-                          style={{ "min-width": "0", flex: "1" }}
-                          placeholder="Paste the clone URL from your git hosting page…"
-                          value={remoteUrl()}
-                          onInput={(e) => setRemoteUrl(e.currentTarget.value)}
-                        />
-                        <button
-                          class="ggc-btn"
-                          disabled={busy() || remoteUrl().trim() === ""}
-                          title="git remote add origin <url> (or set-url if origin exists), then fetch once"
-                          onClick={async () => {
-                            const url = remoteUrl().trim()
-                            await act("Set remote", () => rpc().setRemote({ directory: dir(), url }))
-                            if (note().startsWith("Set remote ✓")) setRemoteUrl("")
-                          }}
-                        >
-                          Set as origin
-                        </button>
-                      </div>
-                    }
-                  >
+                  <Show when={s().remotes.length === 0}>
                     <div class="ggc-row">
-                      <span class="ggc-spacer" />
+                      <input
+                        class="ggc-input"
+                        style={{ "min-width": "0", flex: "1" }}
+                        placeholder="Paste the clone URL from your git hosting page…"
+                        value={remoteUrl()}
+                        onInput={(e) => setRemoteUrl(e.currentTarget.value)}
+                      />
                       <button
                         class="ggc-btn"
-                        disabled={busy()}
-                        title="Open your git host's pull-request page in the browser with this branch selected"
-                        onClick={() => void openPullRequest()}
+                        disabled={busy() || remoteUrl().trim() === ""}
+                        title="git remote add origin <url> (or set-url if origin exists), then fetch once"
+                        onClick={async () => {
+                          const url = remoteUrl().trim()
+                          await act("Set remote", () => rpc().setRemote({ directory: dir(), url }))
+                          if (note().startsWith("Set remote ✓")) setRemoteUrl("")
+                        }}
                       >
-                        Pull Request ↗
+                        Set as origin
                       </button>
                     </div>
                   </Show>
