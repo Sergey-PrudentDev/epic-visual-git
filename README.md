@@ -136,6 +136,11 @@ current root:
   the browser's localStorage — collapse what you don't use and it stays collapsed
   across reloads. The panel column itself scrolls when the cards outgrow the
   window.
+- The toolbar's actions are **icon buttons with hover text**: 📁 opens the
+  rooted folder in the OS file manager (File Explorer on Windows — the server
+  spawns it after validating the folder exists; the renderer can't spawn
+  processes), ⌂ drops the repository override and returns to the workspace
+  folder, ⟳ refreshes.
 - **Select** makes that repository the panel root for every action, and — in Desktop —
   writes a session instruction entry (`prudentdev.git-control.repository`) so the model
   sees the selected repository in its context. **Back to workspace** clears both.

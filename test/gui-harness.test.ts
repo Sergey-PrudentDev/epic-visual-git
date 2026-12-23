@@ -55,6 +55,7 @@ const guiCtx = {
       repoSelect: async () => ({ ok: true, path: "", branch: null, message: null }),
       repoClear: async () => ({ ok: true }),
       repoSelected: async () => ({ ok: false, path: null, branch: null }),
+      openFolder: async () => ({ ok: true }),
       events: { on: () => () => {} },
     }),
   },

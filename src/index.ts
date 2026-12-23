@@ -2,7 +2,8 @@ import { Plugin } from "@opencode/plugin"
 import { GitControl } from "./rpc.js"
 import * as g from "./git.js"
 import { looksLikeRepo, searchRepos } from "./repos.js"
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import { spawn } from "node:child_process"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
@@ -315,6 +316,29 @@ export default Plugin.define({
           // host without the instructions API: nothing to adopt
         }
         return { ok: false, path: null, branch: null }
+      },
+
+      openFolder: async (input, context) => {
+        const c = context as HandlerContext
+        const target = dir(input as AnyInput, c)
+        try {
+          if (!statSync(target).isDirectory()) return { ok: false }
+        } catch {
+          return { ok: false }
+        }
+        try {
+          const [cmd, args] =
+            process.platform === "win32"
+              ? (["explorer.exe", [target]] as const)
+              : process.platform === "darwin"
+                ? (["open", [target]] as const)
+                : (["xdg-open", [target]] as const)
+          const child = spawn(cmd, [...args], { detached: true, stdio: "ignore" })
+          child.unref()
+          return { ok: true }
+        } catch {
+          return { ok: false }
+        }
       },
     })
 

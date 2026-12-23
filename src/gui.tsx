@@ -602,6 +602,17 @@ export default Plugin.define({
         setRepoRoot(null)
       }
 
+      // Asks the server to open the rooted folder in the OS file manager (the
+      // renderer cannot spawn processes; the server validates the folder first).
+      async function openExplorer() {
+        try {
+          const r = await rpc().openFolder({ directory: dir() })
+          if (!r.ok) setNote(`git-control: could not open ${dir()} — it may no longer exist`)
+        } catch (e) {
+          setNote(`git-control: ${String((e as Error)?.message ?? e)}`)
+        }
+      }
+
       // The server holds the selection (the session instruction entry repoSelect
       // writes); every panel instance adopts it, so the choice survives reloads,
       // remounts, closed-then-reopened panels — and activations whose local
@@ -754,13 +765,20 @@ export default Plugin.define({
                   <Show when={conflictCount(s().files) > 0}>
                     <span class="ggc-pill ggc-bad" title="conflicted files that need resolution">⚠ {conflictCount(s().files)}</span>
                   </Show>
+                  <button
+                    class="ggc-refresh"
+                    title="Open in File Explorer — the folder this panel is rooted at"
+                    onClick={() => void openExplorer()}
+                  >
+                    📁
+                  </button>
                   <Show when={repoRoot()}>
                     <button
-                      class="ggc-btn ggc-mini"
-                      title="Drop the panel's repository override and go back to the workspace folder (also clears the session instruction)"
+                      class="ggc-refresh"
+                      title="Back to workspace — drop the panel's repository override and go back to the workspace folder (also clears the session instruction)"
                       onClick={() => void clearRoot()}
                     >
-                      Back to workspace
+                      ⌂
                     </button>
                   </Show>
                   <button

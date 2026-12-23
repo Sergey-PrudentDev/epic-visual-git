@@ -321,6 +321,15 @@ export const GitControl = Rpc.define({
       input: input({ sessionID: str }),
       output: obj({ ok: bool, path: strOrNull, branch: strOrNull }, ["ok"]),
     },
+    // Opens the rooted folder in the OS file manager (File Explorer on Windows,
+    // Finder on macOS, xdg-open elsewhere). The GUI part runs in a browser
+    // context and cannot spawn processes, so it asks the server; the server
+    // only ever opens an EXISTING directory, via spawn with an argv array (no
+    // shell, no string interpolation).
+    openFolder: {
+      input: input(),
+      output: obj({ ok: bool }),
+    },
   },
   events: {
     updated: { schema: obj({}) },
