@@ -38,7 +38,7 @@ const diagPath = () => join(dataDir(), "git-control-diag.jsonl")
 // here (the synchronous repo walk used to be one). A boot line per load makes
 // duplicate heartbeats from watcher reloads visible instead of confusing.
 let lastTickServer = Date.now()
-setInterval(() => {
+const serverHeartbeat = setInterval(() => {
   const now = Date.now()
   const gap = now - lastTickServer
   lastTickServer = now
@@ -53,6 +53,9 @@ setInterval(() => {
     }
   }
 }, 50)
+// unref: importing this module in a test or tool must not keep the process
+// alive; the resident service loops forever on its own anyway.
+serverHeartbeat.unref?.()
 try {
   appendFileSync(
     diagPath(),

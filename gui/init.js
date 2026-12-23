@@ -154,12 +154,19 @@ module.exports = plugin.defineWindow((ctx) => {
   function phase(name) {
     lastPhase = name;
   }
-  const heartbeat = setInterval(() => {
-    const now = perfNow();
-    const gap = now - lastTick;
-    lastTick = now;
-    if (gap >= 250 && !disposed) diag("stall", gap, lastPhase);
-  }, 50);
+  const heartbeat =
+    typeof setInterval === "function"
+      ? setInterval(() => {
+          const now = perfNow();
+          const gap = now - lastTick;
+          lastTick = now;
+          if (gap >= 250 && !disposed) diag("stall", gap, lastPhase);
+        }, 50)
+      : null;
+  // unref: a test or tooling process importing this module must still be able
+  // to exit (an open timer handle is exactly what hung the suite); the desktop
+  // app stays alive on its own, so the tick keeps firing there either way.
+  if (heartbeat && heartbeat.unref) heartbeat.unref();
 
   // The server is the single source of truth for the panel's rooted
   // repository (the subfolder choice repoSelect writes as a session
@@ -1771,7 +1778,7 @@ module.exports = plugin.defineWindow((ctx) => {
     }),
     ctx.Disposing.Connect(() => {
       disposed = true;
-      clearInterval(heartbeat);
+      if (heartbeat) clearInterval(heartbeat);
       for (const connection of connections) connection.Disconnect();
     }),
   ];
