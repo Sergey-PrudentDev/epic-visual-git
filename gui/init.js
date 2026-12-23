@@ -167,6 +167,10 @@ module.exports = plugin.defineWindow((ctx) => {
   // to exit (an open timer handle is exactly what hung the suite); the desktop
   // app stays alive on its own, so the tick keeps firing there either way.
   if (heartbeat && heartbeat.unref) heartbeat.unref();
+  // Self-check line: proves whether this runtime even has a timer, so a
+  // silent stall record can never be mistaken for "no stall" when the
+  // heartbeat itself never started.
+  diag("hb-gui", 0, heartbeat ? "timer" : "no-timer");
 
   // The server is the single source of truth for the panel's rooted
   // repository (the subfolder choice repoSelect writes as a session

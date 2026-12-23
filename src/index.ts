@@ -83,9 +83,9 @@ function recordPing(surface: string): void {
     // best effort: the in-memory ledger still serves same-process readers
   }
 }
+
 type HandlerContext = {
   signal: AbortSignal
-  error: (type: string, message: string, data?: unknown) => never
   location?: { directory?: string }
 }
 
@@ -117,9 +117,22 @@ export default Plugin.define({
       }
     }
 
-    const guard = async <T>(input: AnyInput | undefined, context: HandlerContext, fn: () => Promise<T>): Promise<T> => {
+    // The 2.6.7 RPC boundary rejects EVERY error body a handler raises: live
+    // probes on a non-repo folder answered 400 SchemaError (GUI bridge) and
+    // 500 rpc.internal (HTTP route) for both not_repo and failed bodies, no
+    // matter which schema the errors map declared. So no handler throws or
+    // returns an error body anymore: guard hands back a schema-valid empty
+    // body per output shape instead, and status.isRepo stays the canonical
+    // "no repository here" signal the clients already gate on.
+    const noRepoOp = (message: string) => ({ ok: false, output: message })
+    const guard = async <T>(
+      input: AnyInput | undefined,
+      context: HandlerContext,
+      fn: () => Promise<T>,
+      empty: (message: string) => T = noRepoOp as unknown as (message: string) => T,
+    ): Promise<T> => {
       if (!(await g.isRepo(dir(input, context), context.signal))) {
-        return context.error("not_repo", `${dir(input, context)} is not a git repository`)
+        return empty(`${dir(input, context)} is not a git repository`)
       }
       return fn()
     }
@@ -159,14 +172,19 @@ export default Plugin.define({
 
       branches: async (input, context) => {
         const c = context as HandlerContext
-        return guard(input as AnyInput, c, () => g.readBranches(dir(input as AnyInput, c), c.signal))
+        return guard(
+          input as AnyInput,
+          c,
+          () => g.readBranches(dir(input as AnyInput, c), c.signal),
+          () => ({ current: null, local: [], remote: [] }),
+        )
       },
 
       // Not wrapped in guard() by design: this is the one method that works
       // outside a repository — it creates one.
       init: async (input, context) => {
         const c = context as HandlerContext
-        const result = await g.initRepo(dir(input as AnyInput, c), c.signal)
+        const result = await g.initRepo(dir(input, context), c.signal)
         if (result.ok) await emitUpdated()
         return result
       },
@@ -174,7 +192,7 @@ export default Plugin.define({
       setRemote: async (input, context) => {
         const c = context as HandlerContext
         const url = ((input as { url?: string }).url ?? "").trim()
-        if (!url) return c.error("failed", "Paste the clone URL from your git hosting page first")
+        if (!url) return { ok: false, output: "Paste the clone URL from your git hosting page first" }
         return mutate(input as AnyInput, c, () => g.setRemote(dir(input as AnyInput, c), url, c.signal))
       },
 
@@ -215,7 +233,7 @@ export default Plugin.define({
       commit: async (input, context) => {
         const c = context as HandlerContext
         const { message, stageAll } = input as { message: string; stageAll?: boolean }
-        if (!message || !message.trim()) return c.error("failed", "Commit message is empty")
+        if (!message || !message.trim()) return { ok: false, output: "Commit message is empty", hash: null }
         return mutate(input as AnyInput, c, () => g.commit(dir(input as AnyInput, c), message, stageAll === true, c.signal))
       },
 
@@ -241,49 +259,64 @@ export default Plugin.define({
       log: async (input, context) => {
         const c = context as HandlerContext
         const limit = Number((input as { limit?: number }).limit ?? 20)
-        return guard(input as AnyInput, c, () => g.readLog(dir(input as AnyInput, c), limit, c.signal))
+        return guard(
+          input as AnyInput,
+          c,
+          () => g.readLog(dir(input as AnyInput, c), limit, c.signal),
+          () => ({ commits: [] }),
+        )
       },
 
       diff: async (input, context) => {
         const c = context as HandlerContext
         const path = (input as { path?: string }).path ?? ""
         const hash = typeof (input as { hash?: string }).hash === "string" ? (input as { hash: string }).hash.trim() : ""
-        if (!path) return c.error("failed", "diff requires a file path")
-        return guard(input as AnyInput, c, () => g.readDiff(dir(input as AnyInput, c), path, c.signal, hash || undefined))
+        if (!path) return { ok: false, path: "", output: "diff requires a file path" }
+        return guard(
+          input as AnyInput,
+          c,
+          () => g.readDiff(dir(input as AnyInput, c), path, c.signal, hash || undefined),
+          (message) => ({ ok: false, path: "", output: message }),
+        )
       },
 
       show: async (input, context) => {
         const c = context as HandlerContext
         const hash = (input as { hash?: string }).hash ?? ""
-        if (!hash) return c.error("failed", "show requires a commit hash")
-        return guard(input as AnyInput, c, () => g.readCommit(dir(input as AnyInput, c), hash, c.signal))
+        if (!hash) return { hash: "", subject: "show requires a commit hash", author: "", when: "", files: [] }
+        return guard(
+          input as AnyInput,
+          c,
+          () => g.readCommit(dir(input as AnyInput, c), hash, c.signal),
+          (message) => ({ hash: "", subject: message, author: "", when: "", files: [] }),
+        )
       },
 
       revertCommit: async (input, context) => {
         const c = context as HandlerContext
         const hash = (input as { hash?: string }).hash ?? ""
-        if (!hash) return c.error("failed", "revertCommit requires a commit hash")
+        if (!hash) return { ok: false, output: "revertCommit requires a commit hash" }
         return mutate(input as AnyInput, c, () => g.revertCommit(dir(input as AnyInput, c), hash, c.signal))
       },
 
       applyCommit: async (input, context) => {
         const c = context as HandlerContext
         const hash = (input as { hash?: string }).hash ?? ""
-        if (!hash) return c.error("failed", "applyCommit requires a commit hash")
+        if (!hash) return { ok: false, output: "applyCommit requires a commit hash" }
         return mutate(input as AnyInput, c, () => g.applyCommit(dir(input as AnyInput, c), hash, c.signal))
       },
 
       checkoutFile: async (input, context) => {
         const c = context as HandlerContext
         const { hash, path } = input as { hash?: string; path?: string }
-        if (!hash || !path) return c.error("failed", "checkoutFile requires a commit hash and a file path")
+        if (!hash || !path) return { ok: false, output: "checkoutFile requires a commit hash and a file path" }
         return mutate(input as AnyInput, c, () => g.checkoutFile(dir(input as AnyInput, c), hash!, path!, c.signal))
       },
 
       discard: async (input, context) => {
         const c = context as HandlerContext
         const path = (input as { path?: string }).path ?? ""
-        if (!path) return c.error("failed", "discard requires a file path")
+        if (!path) return { ok: false, output: "discard requires a file path" }
         return mutate(input as AnyInput, c, () => g.discardFile(dir(input as AnyInput, c), path, c.signal))
       },
 

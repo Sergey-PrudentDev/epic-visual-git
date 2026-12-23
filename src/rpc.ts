@@ -139,10 +139,10 @@ const LOG_ENTRY = obj({ hash: str, subject: str, author: str, when: str }, ["has
 const COMMIT_FILE = obj({ path: str, status: str, additions: int, deletions: int }, ["path", "status", "additions", "deletions"])
 const REPO_HIT = obj({ path: str, rel: str, depth: int }, ["path", "rel", "depth"])
 
-const ERRORS = {
-  not_repo: obj({}),
-  failed: obj({ message: str }, ["message"]),
-}
+// No errors channel: the 2.6.7 boundary rejects every error body a handler
+// raises (400 SchemaError / 500 rpc.internal on live probes), so handlers
+// answer non-repo and bad-input cases with schema-valid success-shaped
+// bodies instead - see guard() in index.ts and test/contract-shapes.test.ts.
 
 // ---------------------------------------------------------------------------
 // Contract: implemented by the server part, called by the TUI part (or any
@@ -181,77 +181,62 @@ export const GitControl = Rpc.define({
     branches: {
       input: input(),
       output: obj({ current: strOrNull, local: arr(BRANCH), remote: arr(BRANCH) }, ["local", "remote"]),
-      errors: ERRORS,
     },
     init: {
       input: input(),
       output: OPERATE,
-      errors: ERRORS,
     },
     setRemote: {
       input: input({ url: str }, ["url"]),
       output: OPERATE,
-      errors: ERRORS,
     },
     fetch: {
       input: input(),
       output: OPERATE,
-      errors: ERRORS,
     },
     pull: {
       input: input({ strategy: { type: "string", enum: ["ff", "rebase", "merge"] } }, ["strategy"]),
       output: OPERATE,
-      errors: ERRORS,
     },
     push: {
       input: input({ setUpstream: bool }, ["setUpstream"]),
       output: OPERATE,
-      errors: ERRORS,
     },
     prLink: {
       input: input(),
       output: PR_LINK,
-      errors: ERRORS,
     },
     stage: {
       input: input({ paths: arr(str) }, ["paths"]),
       output: OPERATE,
-      errors: ERRORS,
     },
     unstage: {
       input: input({ paths: arr(str) }, ["paths"]),
       output: OPERATE,
-      errors: ERRORS,
     },
     commit: {
       input: input({ message: str, stageAll: bool }, ["message", "stageAll"]),
       output: COMMIT,
-      errors: ERRORS,
     },
     checkout: {
       input: input({ name: str, create: bool, force: bool }, ["name", "create", "force"]),
       output: OPERATE,
-      errors: ERRORS,
     },
     merge: {
       input: input({ branch: str }, ["branch"]),
       output: OPERATE,
-      errors: ERRORS,
     },
     abort: {
       input: input(),
       output: OPERATE,
-      errors: ERRORS,
     },
     log: {
       input: input({ limit: int }),
       output: obj({ commits: arr(LOG_ENTRY) }, ["commits"]),
-      errors: ERRORS,
     },
     diff: {
       input: input({ path: str, hash: str }, ["path"]),
       output: obj({ ok: bool, path: str, output: str }, ["ok", "path", "output"]),
-      errors: ERRORS,
     },
     show: {
       input: input({ hash: str }, ["hash"]),
@@ -259,29 +244,24 @@ export const GitControl = Rpc.define({
         { hash: str, subject: str, author: str, when: str, files: arr(COMMIT_FILE) },
         ["hash", "subject", "author", "when", "files"],
       ),
-      errors: ERRORS,
     },
     revertCommit: {
       input: input({ hash: str }, ["hash"]),
       output: OPERATE,
-      errors: ERRORS,
     },
     applyCommit: {
       input: input({ hash: str }, ["hash"]),
       output: OPERATE,
-      errors: ERRORS,
     },
     checkoutFile: {
       input: input({ hash: str, path: str }, ["hash", "path"]),
       output: OPERATE,
-      errors: ERRORS,
     },
     // Per-file undo: restores one tracked file from HEAD, discarding its
     // uncommitted changes (see discardFile in git.ts).
     discard: {
       input: input({ path: str }, ["path"]),
       output: OPERATE,
-      errors: ERRORS,
     },
     // Surface liveness beacon: the GUI part calls this when it registers in the
     // Desktop host, the TUI part when it registers in a terminal. The server
