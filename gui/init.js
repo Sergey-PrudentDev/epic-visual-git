@@ -170,10 +170,14 @@ module.exports = plugin.defineWindow((ctx) => {
   let perfSampleAt = 0;
   let perfNullNoted = false;
   let perfLastBreachN = -1;
+  let hostConsoleWrites = 0;
   function hostConsole(msg) {
     try {
       if (consoleSvc === undefined) consoleSvc = ctx.GetService("Console");
-      if (consoleSvc) consoleSvc.Log(msg);
+      if (consoleSvc) {
+        consoleSvc.Log(msg);
+        hostConsoleWrites++;
+      }
     } catch (_) {
       // the mirror must never break the thing it mirrors
     }
