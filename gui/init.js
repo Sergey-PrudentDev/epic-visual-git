@@ -38,6 +38,11 @@ module.exports = plugin.defineWindow((ctx) => {
     loadError: "",
     busy: "", // RPC method in flight
     lastOp: null, // { ok, text } for the last operation's output line
+    diffPath: "", // file whose diff the list shows inline
+    diffVersion: 0, // bumps per diff load so line memos rebuild
+    diffLoading: false,
+    diffText: "",
+    diffError: "",
     pullStrategy: "ff",
     stageAll: false,
   };
@@ -151,6 +156,10 @@ module.exports = plugin.defineWindow((ctx) => {
         state.loadError = "";
         state.lastOp = null;
         state.busy = "";
+        state.diffPath = "";
+        state.diffText = "";
+        state.diffError = "";
+        state.diffLoading = false;
       });
       rootReady = adoptRoot(sessionId);
     }
@@ -210,6 +219,43 @@ module.exports = plugin.defineWindow((ctx) => {
     if (out && out.ok !== false && !disposed) commitEditor.SetText("");
   }
   commitEditor.Submitted.Connect(() => { void doCommit(); });
+
+  // Clicking a file row toggles its diff inline under the list — the old
+  // window's signature move. The server resolves untracked files with
+  // `git diff --no-index`, so they arrive all-added.
+  async function selectFile(path) {
+    if (state.diffPath === path) {
+      mutate(() => { state.diffPath = ""; });
+      return;
+    }
+    mutate(() => {
+      state.diffPath = path;
+      state.diffLoading = true;
+      state.diffText = "";
+      state.diffError = "";
+    });
+    try {
+      const out = await call("diff", { path });
+      if (disposed) return;
+      mutate(() => {
+        state.diffLoading = false;
+        state.diffVersion++;
+        if (out && out.ok === false) {
+          state.diffText = "";
+          state.diffError = out.output || "diff failed";
+        } else {
+          state.diffText = out && typeof out.output === "string" ? out.output : "";
+          state.diffError = "";
+        }
+      });
+    } catch (err) {
+      if (disposed) return;
+      mutate(() => {
+        state.diffLoading = false;
+        state.diffError = err.message || String(err);
+      });
+    }
+  }
 
   // ---------------------------------------------------------- porcelain --
   // Mirrors src/git.ts and the 2.5.x GUI: blank means "", untracked is "?",
@@ -412,45 +458,57 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   function fileRow(f, busy) {
-    return ui.row({ gap: 6, align: "center", px: 6, py: 3, hover: "surface-hover" }, [
-      ui.text(`${f.index || " "}${f.worktree || " "}`, {
-        mono: true,
-        tabular: true,
-        size: 11,
-        color: fileColor(f),
-        w: 16,
-      }),
-      ui.text(f.path, {
-        mono: true,
-        size: 12,
-        truncate: true,
-        grow: 1,
-        help: f.path,
-        selectable: true,
-      }),
-      canStage(f)
-        ? ui.iconButton({
-            icon: "plus",
-            label: `Stage ${f.path}`,
-            help: "Stage this file",
-            variant: "ghost",
-            size: "small",
-            disabled: busy,
-            onPress: () => void run("stage", { paths: [f.path] }, null),
-          })
-        : null,
-      canUnstage(f)
-        ? ui.iconButton({
-            icon: "minus",
-            label: `Unstage ${f.path}`,
-            help: "Unstage this file",
-            variant: "ghost",
-            size: "small",
-            disabled: busy,
-            onPress: () => void run("unstage", { paths: [f.path] }, null),
-          })
-        : null,
-    ]);
+    const selected = state.diffPath === f.path;
+    return ui.row(
+      {
+        gap: 6,
+        align: "center",
+        px: 6,
+        py: 3,
+        hover: "surface-hover",
+        fill: selected ? "surface-selected" : undefined,
+        onPress: () => void selectFile(f.path),
+      },
+      [
+        ui.text(`${f.index || " "}${f.worktree || " "}`, {
+          mono: true,
+          tabular: true,
+          size: 11,
+          color: fileColor(f),
+          w: 16,
+        }),
+        ui.text(f.path, {
+          mono: true,
+          size: 12,
+          truncate: true,
+          grow: 1,
+          help: f.path,
+          selectable: true,
+        }),
+        canStage(f)
+          ? ui.iconButton({
+              icon: "plus",
+              label: `Stage ${f.path}`,
+              help: "Stage this file",
+              variant: "ghost",
+              size: "small",
+              disabled: busy,
+              onPress: () => void run("stage", { paths: [f.path] }, null),
+            })
+          : null,
+        canUnstage(f)
+          ? ui.iconButton({
+              icon: "minus",
+              label: `Unstage ${f.path}`,
+              help: "Unstage this file",
+              variant: "ghost",
+              size: "small",
+              disabled: busy,
+              onPress: () => void run("unstage", { paths: [f.path] }, null),
+            })
+          : null,
+      ],
+    );
   }
 
   function fileList(st, busy) {
@@ -462,7 +520,7 @@ module.exports = plugin.defineWindow((ctx) => {
       ui.each(
         st.files,
         (f) => f.path,
-        (f) => `${f.index}${f.worktree}|${state.busy}`,
+        (f) => `${f.index}${f.worktree}|${state.busy}|${state.diffPath === f.path ? "d" : ""}`,
         (f) => fileRow(f, busy),
       ),
     );
@@ -515,6 +573,68 @@ module.exports = plugin.defineWindow((ctx) => {
     ]);
   }
 
+  // The inline diff under the list: colored unified-diff text, the old
+  // window's signature view. The host's ui.diffView wants structured hunks;
+  // raw git output colored per line keeps parity today with no parsing risk.
+  function diffSection() {
+    let body;
+    if (state.diffLoading) {
+      body = ui.shimmer("Reading diff…", { color: "text-weak" });
+    } else if (state.diffError) {
+      body = ui.text(state.diffError, { size: 11, color: "status-danger", wrap: true });
+    } else {
+      body = ui.col(
+        { gap: 0, scrollY: true, scrollX: true, maxH: 300, border: "border-weak", radius: 6, pad: 6 },
+        diffLines(),
+      );
+    }
+    return ui.col({ gap: 6 }, [
+      ui.row({ gap: 6, align: "center" }, [
+        ui.text(state.diffPath, {
+          mono: true,
+          size: 11,
+          color: "text-weak",
+          truncate: true,
+          grow: 1,
+          help: state.diffPath,
+        }),
+        ui.iconButton({
+          icon: "close",
+          label: "Close diff",
+          help: "Close the diff",
+          variant: "ghost",
+          size: "small",
+          onPress: () => mutate(() => { state.diffPath = ""; }),
+        }),
+      ]),
+      body,
+    ]);
+  }
+
+  function diffLines() {
+    const lines = state.diffText.split(/\r?\n/).slice(0, 5000);
+    const children = [];
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      let color = "text-weak";
+      if (line.startsWith("+")) color = "status-success";
+      else if (line.startsWith("-")) color = "status-danger";
+      else if (line.startsWith("@@")) color = "text-weaker";
+      else if (
+        line.startsWith("diff ") ||
+        line.startsWith("index ") ||
+        line.startsWith("+++ ") ||
+        line.startsWith("--- ") ||
+        line.startsWith("new file ") ||
+        line.startsWith("deleted file ")
+      ) {
+        color = "text-faint";
+      }
+      children.push(ui.text(line || " ", { mono: true, size: 11, color, noWrap: true }));
+    }
+    return children;
+  }
+
   function build() {
     const st = state.status;
     const busy = state.busy !== "";
@@ -529,6 +649,7 @@ module.exports = plugin.defineWindow((ctx) => {
       children.push(syncRow(st, busy));
       children.push(countsRow(st, busy));
       children.push(fileList(st, busy));
+      if (state.diffPath) children.push(diffSection());
       children.push(ui.divider());
       children.push(commitRow(busy));
     }
@@ -550,7 +671,10 @@ module.exports = plugin.defineWindow((ctx) => {
     slash: { name: "git" },
     requiresSession: true,
     run() {
-      layout.OpenPanel("git");
+      // mode "open" places the tab again after it was closed: a stored-closed
+      // tab can resolve to "select", which is a no-op on a tab that no longer
+      // exists. pane keeps a reopened tab in the side region like PanelSpec.
+      layout.OpenPanel("git", { mode: "open", pane: "side" });
     },
   });
 
