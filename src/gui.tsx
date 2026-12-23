@@ -58,7 +58,7 @@ const CSS = `
 .ggc-chev{flex:none;width:10px;font-size:10px;opacity:.55;text-align:center}
 .ggc-card--off>*:not(.ggc-cardhead){display:none}
 .ggc-card--off{padding-bottom:9px}
-.ggc-sel-tag{display:inline-flex;align-items:center;gap:4px;padding:2px 9px;border-radius:999px;font-size:11.5px;font-weight:600;color:#58a6ff;border:1px solid color-mix(in srgb,#58a6ff 45%,transparent);background:rgba(88,166,255,.12);cursor:default}
+.ggc-sel-tag{display:inline-flex;align-items:center;gap:4px;padding:2px 9px;border-radius:999px;font-size:11.5px;font-weight:600;color:#58a6ff;border:1px solid color-mix(in srgb,#58a6ff 45%,transparent);background:rgba(88,166,255,.12);cursor:default;white-space:nowrap;flex:none}
 .ggc-card{position:relative;overflow:hidden;border:1px solid color-mix(in srgb,currentColor 14%,transparent);border-radius:12px;padding:11px;display:flex;flex-direction:column;gap:8px;background:linear-gradient(168deg,color-mix(in srgb,currentColor 6%,transparent),transparent 65%),color-mix(in srgb,currentColor 2%,transparent);box-shadow:0 6px 18px -14px rgba(0,0,0,.7)}
 .ggc-card::before{content:"";position:absolute;left:0;right:0;top:0;height:2px;background:linear-gradient(90deg,transparent,#58a6ff,#3fb950,transparent);opacity:.7}
 .ggc-label{display:flex;align-items:center;gap:6px;font-size:10.5px;letter-spacing:.09em;text-transform:uppercase;opacity:.6;font-weight:700}
@@ -310,7 +310,7 @@ export function RepoFinder(props: {
                     <tr>
                       <th>Repository</th>
                       <th style={{ width: "44px" }}>Depth</th>
-                      <th style={{ width: "66px" }} />
+                      <th style={{ width: "96px" }} />
                     </tr>
                   </thead>
                   <tbody>
