@@ -192,7 +192,11 @@ palette, or the side-panel **+** menu).
   - **Pull Request ↗** — once a remote is configured, opens your host's pull-request page in the browser with the
     current branch preselected against your default branch, and your last commit message as the PR title —
     pre-filled via URL where the host supports it (GitHub, GitLab), always copied to the clipboard everywhere else
-    (Azure DevOps, Bitbucket); the host's familiar web UI manages the review itself
+    (Azure DevOps, Bitbucket); the host's familiar web UI manages the review itself. On Azure DevOps the target
+    comes from the remote's real HEAD (`git ls-remote --symref origin HEAD`), so a stale local `origin/master`
+    can never mis-preselect the merge target, and the URL carries both ADO's own `sourceRef`/`targetRef`
+    vocabulary and the legacy `sourceBranch`/`targetBranch` pair with identical values — the page preselects
+    your branch under either vocabulary instead of falling back to its own defaults
   - **Pull** — *Fast forward only* (safe default), *Rebase*, or *Merge*, with a plain-language hint for each
   - **Fetch** — `git fetch --all --prune --tags`
   - **Branches** — searchable picker (local + remote), track remote branches on checkout, create new branches,

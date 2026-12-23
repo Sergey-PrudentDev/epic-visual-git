@@ -255,6 +255,62 @@ function remoteWeb(remote: string): { host: string; path: string; web: string } 
   return { host: parsed.hostname.replace(/^www\./, ""), path, web: `https://${parsed.hostname.replace(/^www\./, "")}/${path}` }
 }
 
+/** The repository's true default branch, remote-first: local remote-tracking
+ *  refs go stale (a `master` deleted on the server lingers locally and would
+ *  mis-preselect the pull-request target — field-reported), so ask the remote
+ *  what its HEAD points at and fall back to local refs only when the remote
+ *  cannot be reached at all. */
+export async function remoteDefaultBranch(cwd: string, signal?: AbortSignal): Promise<string> {
+  const sym = await git(cwd, ["ls-remote", "--symref", "origin", "HEAD"], signal)
+  if (sym.code === 0) {
+    const m = /ref:\s+refs\/heads\/(\S+)\s+HEAD\b/.exec(sym.stdout)
+    if (m) return m[1]
+  }
+  const headRef = await git(cwd, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], signal)
+  if (headRef.code === 0) {
+    const b = headRef.stdout.trim().replace(/^origin\//, "")
+    if (b) {
+      const has = await git(cwd, ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${b}`], signal)
+      if (has.code === 0) return b
+    }
+  }
+  for (const cand of ["main", "master"]) {
+    const has = await git(cwd, ["ls-remote", "--heads", "origin", cand], signal)
+    if (has.code === 0 && has.stdout.trim()) return cand
+  }
+  return "main"
+}
+
+/** Parse an Azure DevOps remote path — with or without the vs-ssh `v3/` prefix,
+ *  with or without the `_git/` segment — into its org/project/repo parts. */
+export function adoPrSegments(path: string): { org: string; project: string; repo: string } | null {
+  const p = path.replace(/^\/+/, "").replace(/\/+$/, "")
+  const stripped = p.startsWith("v3/") ? p.slice(3) : p
+  const m = /^(.+?)\/([^/]+)\/(?:_git\/)?(.+)$/.exec(stripped)
+  if (!m) return null
+  return { org: m[1], project: m[2], repo: m[3] }
+}
+
+/** The create-pull-request URL for Azure DevOps. The page's own query
+ *  vocabulary is sourceRef/targetRef — that is what its address bar
+ *  canonicalizes to and what its dropdowns preselect from; the older
+ *  sourceBranch/targetBranch names are sent too, with IDENTICAL values, so
+ *  every ADO build that reads either pair preselects the same branches
+ *  (sending only the legacy names left the page on its own defaults —
+ *  field-reported as a stale release branch preselected). */
+export function adoPrCreateUrl(
+  seg: { org: string; project: string; repo: string },
+  base: string,
+  branch: string,
+): string {
+  const src = encodeURIComponent(`refs/heads/${branch}`)
+  const tgt = encodeURIComponent(`refs/heads/${base}`)
+  return (
+    `https://dev.azure.com/${seg.org}/${seg.project}/_git/${seg.repo}/pullRequestCreate` +
+    `?sourceRef=${src}&targetRef=${tgt}&sourceBranch=${src}&targetBranch=${tgt}`
+  )
+}
+
 /** Build the hosting web UI's "create pull request" URL for the current branch, with the last commit subject as title. */
 export async function prInfo(cwd: string, signal?: AbortSignal): Promise<PrLinkOut> {
   const remoteRun = await git(cwd, ["remote", "get-url", "origin"], signal)
@@ -264,19 +320,7 @@ export async function prInfo(cwd: string, signal?: AbortSignal): Promise<PrLinkO
   const branch = (await git(cwd, ["branch", "--show-current"], signal)).stdout.trim()
   if (!branch) return { ok: false, output: "you are on a detached HEAD — switch to a branch to open a pull request", url: null, title: null }
 
-  let base = ""
-  const headRef = await git(cwd, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], signal)
-  if (headRef.code === 0) base = headRef.stdout.trim().replace(/^origin\//, "")
-  if (!base) {
-    for (const cand of ["main", "master"]) {
-      const has = await git(cwd, ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${cand}`], signal)
-      if (has.code === 0) {
-        base = cand
-        break
-      }
-    }
-  }
-  if (!base) base = "main"
+  const base = await remoteDefaultBranch(cwd, signal)
 
   const title = (await git(cwd, ["log", "-1", "--format=%s"], signal)).stdout.trim() || `Update ${branch}`
   const web = remoteWeb(remote)
@@ -295,13 +339,12 @@ export async function prInfo(cwd: string, signal?: AbortSignal): Promise<PrLinkO
     }
   }
   if (web.host === "dev.azure.com" || (web.host === "vs-ssh.visualstudio.com" && web.path.startsWith("v3/")) || web.host === "ssh.dev.azure.com") {
-    const p = web.path.startsWith("v3/") ? web.path.slice(3) : web.path
-    const m = /^(.+?)\/([^/]+)\/(?:_git\/)?(.+?)(?:\/)?$/.exec(p)
-    if (m) {
+    const seg = adoPrSegments(web.path)
+    if (seg) {
       return {
         ok: true,
         output: `opened the Azure DevOps pull-request page — ${clipboardHint}`,
-        url: `https://dev.azure.com/${m[1]}/${m[2]}/_git/${m[3]}/pullRequestCreate?targetBranch=${encodeURIComponent(`refs/heads/${base}`)}&sourceBranch=${encodeURIComponent(`refs/heads/${branch}`)}`,
+        url: adoPrCreateUrl(seg, base, branch),
         title,
       }
     }
