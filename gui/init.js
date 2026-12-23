@@ -152,12 +152,110 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   }
 
+  // Host-side truth sampler. The built-in performance monitor
+  // (crates/rune-perf-monitor) publishes per-frame stage attribution and
+  // budget-breach crossings as HOST state: PerfWindow.recentBreaches (the
+  // last 16 threshold crossings with per-stage exclusiveMs) and
+  // dominantBreachStage. It is the only record of a 250ms kill that outlives
+  // the script: the VM halts this plugin, but the monitor's snapshot lives in
+  // the host, and the bundled monitor's "Export JSON performance trace"
+  // command writes it (rune.perf.v1) to disk even while this panel is dead.
+  // Collection is gated on the monitor being docked/visible, so a perf-null
+  // line is itself the evidence that the gate was closed. Sampled at 2Hz plus
+  // on every bind, the diag file carries the host's own numbers up to the
+  // silence, and breach crossings get mirrored to the plugin console.
+  let diagSvc;
+  let diagSvcMissing = false;
+  let consoleSvc;
+  let perfSampleAt = 0;
+  let perfNullNoted = false;
+  let perfLastBreachN = -1;
+  function hostConsole(msg) {
+    try {
+      if (consoleSvc === undefined) consoleSvc = ctx.GetService("Console");
+      if (consoleSvc) consoleSvc.Log(msg);
+    } catch (_) {
+      // the mirror must never break the thing it mirrors
+    }
+  }
+  function perfSample(reason) {
+    try {
+      if (diagSvc === undefined && !diagSvcMissing) {
+        try {
+          diagSvc = ctx.GetService("Diagnostics");
+        } catch (_) {
+          diagSvcMissing = true;
+        }
+      }
+      if (diagSvcMissing || !diagSvc) return;
+      const now = perfNow();
+      if (reason !== "bind" && now - perfSampleAt < 500) return;
+      perfSampleAt = now;
+      const snap = diagSvc.Perf();
+      const w = snap && snap.window;
+      if (!w) {
+        if (!perfNullNoted) {
+          perfNullNoted = true;
+          diag("perf-null", 0, reason || "tick");
+          hostConsole("git: perf monitor not observed - dock it (Toggle Performance) to arm collection");
+        }
+        return;
+      }
+      perfNullNoted = false;
+      const lat = w.latency || {};
+      const br = Array.isArray(w.recentBreaches) ? w.recentBreaches : [];
+      const maxMs = typeof lat.maxMs === "number" ? lat.maxMs : 0;
+      diag(
+        "perf",
+        maxMs,
+        (reason || "tick") +
+          " obs=" + (w.observed ? 1 : 0) +
+          " cap=" + w.capture +
+          " act=" + ((w.activity && w.activity.kind) || "-") +
+          " max=" + (typeof lat.maxMs === "number" ? lat.maxMs : -1) +
+          " mean=" + (typeof lat.meanMs === "number" ? lat.meanMs : -1) +
+          " breachN=" + br.length +
+          " dom=" + (w.dominantBreachStage || "-"),
+      );
+      if (br.length !== perfLastBreachN) {
+        perfLastBreachN = br.length;
+        for (const b of br.slice(-4)) {
+          const st = b.stages || {};
+          const ex = st.exclusiveMs || {};
+          const keys = Object.keys(ex).sort((a, c) => ex[c] - ex[a]).slice(0, 3);
+          let top = "";
+          for (const k of keys) top += (top ? " " : "") + k + ":" + ex[k];
+          diag(
+            "perf-breach",
+            typeof b.workMs === "number" ? b.workMs : 0,
+            (reason || "tick") +
+              " seq=" + b.seq +
+              " at=" + b.atMs +
+              " work=" + (typeof b.workMs === "number" ? b.workMs : -1) +
+              " i2f=" + (typeof b.inputToFrameMs === "number" ? b.inputToFrameMs : -1) +
+              " largest=" + (st.largestWorkStage || "-") +
+              " dom=" + (w.dominantBreachStage || "-") +
+              " stages=[" + top + "]",
+          );
+          hostConsole(
+            "git: perf breach seq=" + b.seq +
+              " work=" + (typeof b.workMs === "number" ? b.workMs : -1) +
+              "ms largest=" + (st.largestWorkStage || "-"),
+          );
+        }
+      }
+    } catch (_) {
+      // diagnostics must never break the thing they diagnose
+    }
+  }
+
   // Heartbeat: a gap in this 50ms tick names a block in this runtime that
   // COMPLETED before the tick resumed. A VM kill suspends the script outright,
   // so that case shows as silence here plus an orphaned span:*-start line, not
   // as a gap; the hb-gui line at init proves the timer exists at all.
   let lastPhase = "start";
   let lastTick = perfNow();
+  let tickCount = 0;
   function phase(name) {
     lastPhase = name;
   }
@@ -168,6 +266,9 @@ module.exports = plugin.defineWindow((ctx) => {
           const gap = now - lastTick;
           lastTick = now;
           if (gap >= 250 && !disposed) diag("stall", gap, lastPhase);
+          // every 10th tick = 2Hz: the host's own perf numbers ride along with
+          // the stall detector, at a quarter of the RPC rate of a render span
+          if (++tickCount % 10 === 0 && !disposed) perfSample();
         }, 50)
       : null;
   // unref: a test or tooling process importing this module must still be able
@@ -283,6 +384,10 @@ module.exports = plugin.defineWindow((ctx) => {
     if (!changed && !force) return;
     if (changed) {
       diag("bind", 0, `${sessionId}|${directory || ""}`);
+      // the bind is the moment the host starts the switch draw cycle that the
+      // kill lands in: sample the host's perf state right as it begins
+      perfSample("bind");
+      hostConsole("git: bind " + sessionId);
       // Nothing redraws until the settle below fires once: bind + status +
       // branches + log landing back-to-back was three or four full-tree
       // rebuilds in one host frame, each a synchronous span in the VM.
