@@ -974,6 +974,7 @@ module.exports = plugin.defineWindow((ctx) => {
               gap: 7,
               align: "center",
               radius: 4,
+              hover: "surface-hover",
               onPress: () => {
                 const next = !state.closed[key];
                 mutate(() => { state.closed[key] = next; });
@@ -1017,6 +1018,14 @@ module.exports = plugin.defineWindow((ctx) => {
     unstage: "Unstaging…",
   };
 
+  // The repo's display name: the last segment of the path, folder-style.
+  function baseName(p) {
+    if (!p) return "";
+    const t = p.replace(/[\\/]+$/, "");
+    const i = Math.max(t.lastIndexOf("\\"), t.lastIndexOf("/"));
+    return i >= 0 ? t.slice(i + 1) : t;
+  }
+
   function header(st, busy) {
     const tags = [];
     if (st && st.isRepo) {
@@ -1025,47 +1034,69 @@ module.exports = plugin.defineWindow((ctx) => {
     }
     const current = state.branches && state.branches.current ? state.branches.current : "";
     const branchName = current || (st && st.isRepo ? st.branch || "detached HEAD" : st ? "Not a repository" : "…");
-    return ui.row({ gap: 6, align: "center" }, [
-      ui.icon("branch", { size: 14, color: PALETTE.accent }),
-      // The old window's header showed the checked-out branch as a tag; the
-      // Branch card below owns switching, forcing, creating and merging.
-      ui.text(branchName, {
-        size: 13,
-        weight: "bold",
-        color: current || (st && st.isRepo) ? PALETTE.accent : "text-weak",
-        truncate: true,
-        grow: 1,
-        selectable: true,
-      }),
-      state.busy ? chip(BUSY_VERBS[state.busy] || "Working…", PALETTE.accent, { size: 10 }) : null,
-      ...tags,
-      ui.iconButton({
-        icon: "refresh",
-        label: "Refresh",
-        help: "Refresh status",
-        variant: "ghost",
-        size: "small",
-        disabled: busy,
-        onPress: () => sync(),
-      }),
-      ui.iconButton({
-        icon: "folder",
-        label: "Open folder",
-        help: "Open this folder in the file manager",
-        variant: "ghost",
-        size: "small",
-        disabled: busy || !st || !st.isRepo,
-        onPress: () => void run("openFolder", {}, () => "Opened folder"),
-      }),
-      ui.iconButton({
-        icon: "terminal",
-        label: "Open terminal",
-        help: "Open a terminal at this folder",
-        variant: "ghost",
-        size: "small",
-        disabled: busy || !st || !st.isRepo,
-        onPress: () => void run("openTerminal", {}, () => "Terminal opened"),
-      }),
+    const dir = state.root || state.directory;
+    return ui.col({ gap: 4 }, [
+      // Identity line: the repo's name carries the panel's title role; the
+      // branch (the old window's headline) demotes to a colored tag beside
+      // it, where the sync counts already live. The Branch card below owns
+      // switching, forcing, creating and merging.
+      ui.row({ gap: 7, align: "center" }, [
+        ui.icon("branch", { size: 15, color: PALETTE.accent }),
+        ui.text(baseName(dir), {
+          size: 15,
+          weight: "bold",
+          color: PALETTE.label,
+          truncate: true,
+          grow: 1,
+          selectable: true,
+          help: dir,
+        }),
+        ui.text(branchName, {
+          size: 11,
+          weight: "semibold",
+          color: current || (st && st.isRepo) ? PALETTE.accent : "text-weak",
+          truncate: true,
+          selectable: true,
+        }),
+        state.busy ? chip(BUSY_VERBS[state.busy] || "Working…", PALETTE.accent, { size: 10 }) : null,
+        ...tags,
+      ]),
+      // The band's second line splits the panel's 380pt content width at the
+      // golden section: the path owns the 62% (236pt), the control rail the
+      // 38% (144pt) - 236/380 = 0.621. The spacer pins the rail right.
+      ui.row({ gap: 6, align: "center" }, [
+        ui.col({ w: 236 }, [
+          ui.text(dir, { size: 10, color: "text-weaker", truncate: true, help: dir, selectable: true }),
+        ]),
+        ui.col({ grow: 1 }),
+        ui.iconButton({
+          icon: "refresh",
+          label: "Refresh",
+          help: "Refresh status",
+          variant: "ghost",
+          size: "small",
+          disabled: busy,
+          onPress: () => sync(),
+        }),
+        ui.iconButton({
+          icon: "folder",
+          label: "Open folder",
+          help: "Open this folder in the file manager",
+          variant: "ghost",
+          size: "small",
+          disabled: busy || !st || !st.isRepo,
+          onPress: () => void run("openFolder", {}, () => "Opened folder"),
+        }),
+        ui.iconButton({
+          icon: "terminal",
+          label: "Open terminal",
+          help: "Open a terminal at this folder",
+          variant: "ghost",
+          size: "small",
+          disabled: busy || !st || !st.isRepo,
+          onPress: () => void run("openTerminal", {}, () => "Terminal opened"),
+        }),
+      ]),
     ]);
   }
 
@@ -1829,13 +1860,20 @@ module.exports = plugin.defineWindow((ctx) => {
       ui.row({ gap: 6, align: "center" }, [
         // Clicking the commit opens its file detail (the old window's
         // per-commit show); the undo/apply buttons sit outside that hit area.
+        // The hash rides a right rail on the subject line - the same rail
+        // language as the Sync card's action rail - and the meta line keeps
+        // the HEAD marker and the author. Clicking the commit opens its file
+        // detail (the old window's per-commit show); the undo/apply buttons
+        // sit outside that hit area.
         ui.col(
           { gap: 2, grow: 1, hover: "surface-hover", onPress: () => void openShow(c.hash) },
           [
-            ui.text(c.subject, { size: 12, truncate: true, grow: 1, help: c.subject }),
+            ui.row({ gap: 6, align: "center" }, [
+              ui.text(c.subject, { size: 12, truncate: true, grow: 1, help: c.subject }),
+              chip(c.hash.slice(0, 7), PALETTE.accent, { mono: true, size: 10 }),
+            ]),
             ui.row({ gap: 6, align: "center" }, [
               isHead ? chip("HEAD", PALETTE.green, { size: 10 }) : null,
-              chip(c.hash.slice(0, 7), PALETTE.accent, { mono: true, size: 10 }),
               ui.text([c.author, c.when].filter(Boolean).join(" · "), {
                 size: 10,
                 color: "text-weaker",
