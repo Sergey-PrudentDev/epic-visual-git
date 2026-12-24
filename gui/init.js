@@ -1026,26 +1026,24 @@ module.exports = plugin.defineWindow((ctx) => {
     return i >= 0 ? t.slice(i + 1) : t;
   }
 
-  // The one-line known-issue strip at the very top of the panel: the host's
-  // psychoscript VM budget can kill this window half (~250ms slice,
-  // "SliceExceeded") on a session switch or a big-repo refresh - a host bug,
-  // tracked upstream. One small line, warn hue, no plate: the note informs
-  // without competing with the work surface beneath it.
+  // The one-line known-issue strip at the very top of the panel. Tone is a
+  // friendly heads-up, not an alarm (Serge, 2026-12-24): we know about the
+  // bug, the OpenCode team is on it, a fix is coming. The full story - the
+  // 250ms slice budget, Reload to recover, the upstream issue - lives in the
+  // tooltip and the README, off the work surface.
   function crashNote() {
     return ui.row({ gap: 6, align: "center" }, [
-      ui.text("⚠", { size: 10, color: PALETTE.warn }),
-      ui.text("Known host bug - this panel can stop on a session switch", {
+      ui.text("ℹ", { size: 10, color: PALETTE.label }),
+      ui.text("We know there's a bug and a fix is coming soon", {
         size: 10,
         color: "text-weak",
         truncate: true,
         grow: 1,
-        help: "The host's 250ms VM-slice budget can kill this panel (SliceExceeded) during a session switch or a big-repo refresh; Reload the tab to recover. Tracked upstream: https://github.com/anomalyco/rune/issues/11944",
+        help: "A host bug (SliceExceeded) can stop this panel during a session switch or a big-repo refresh - Reload the tab to recover. An issue is filed with the OpenCode team: https://github.com/anomalyco/rune/issues/11944",
       }),
-      ui.text("rune#11944", {
+      ui.text("OpenCode is on it", {
         size: 10,
-        mono: true,
-        color: PALETTE.warn,
-        selectable: true,
+        color: "text-weaker",
         help: "https://github.com/anomalyco/rune/issues/11944",
       }),
     ]);
