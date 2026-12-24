@@ -10,7 +10,7 @@
 
 id = "epic-visual-git"
 name = "Epic Visual Git"
-version = "0.7.7"
+version = "0.7.8"
 contract = "1.21"
 description = "Interactive Git control panel: branches, fetch, pull, stage, commit, merge, push, one-tap pull requests and a terminal hand-off, in the session's side region."
 entry = "init.js"

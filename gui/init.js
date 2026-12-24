@@ -154,6 +154,10 @@ module.exports = plugin.defineWindow((ctx) => {
   const DIAG_RPC_MS = 200;
   const DIAG_IMMEDIATE = {
     bind: 1,
+    // A Push click's trace goes out un-batched: it is the one line that has
+    // to survive a kill landing right after the click (2026-12-24 dead-button
+    // report - queued lines die with a frozen VM and tell us nothing).
+    "push-click": 1,
     "hb-gui": 1,
     stall: 1,
     "perf-breach": 1,
@@ -605,7 +609,7 @@ module.exports = plugin.defineWindow((ctx) => {
       if (!disposed) {
         const message = err.message || String(err);
         mutate(() => { state.lastOp = { ok: false, text: message }; });
-        toast.Error("Git", message);
+        if (toast && toast.Error) toast.Error("Git", message);
       }
       return null;
     } finally {
@@ -709,7 +713,7 @@ module.exports = plugin.defineWindow((ctx) => {
       if (!disposed) {
         const message = err.message || String(err);
         mutate(() => { state.lastOp = { ok: false, text: message }; });
-        toast.Error("Git", message);
+        if (toast && toast.Error) toast.Error("Git", message);
       }
     } finally {
       if (!disposed) mutate(() => { state.busy = ""; });
@@ -1493,16 +1497,32 @@ module.exports = plugin.defineWindow((ctx) => {
     ]);
   }
 
+  // Every Push click leaves a flight-recorder line before the RPC starts:
+  // when a click produces nothing at all, the trace says whether the handler
+  // fired and what state.busy / root were at that instant (2026-12-24, after
+  // a dead-button report that left no trace in git-control-diag.jsonl).
+  function doPush(st) {
+    diag("push-click", 0, `busy=${state.busy} root=${state.root || state.directory}`);
+    void run("push", { setUpstream: !st.upstream }, null);
+  }
+
   // The host button kit has no green variant, so the lit state composes from
-  // the same primitives as the chips: a light top bevel, a green body and a
-  // dark bottom edge stack into a physical key that reads "go" at a glance.
-  // The ahead count rides inside as a dark pill while the key is lit (the
-  // old window's Push badge); pushing swaps the label, the lit body stays.
+  // the same primitives as the chips: one flat green plate that reads "go" at
+  // a glance. The first pass stacked a light top bevel and a dark bottom edge
+  // into a 3D key, but they read as stray rules on the panel (Serge,
+  // 2026-12-24: "remove the top and bottom line"), so the lit state is flat.
+  // The ahead count rides inline as "Push (N)"; pushing swaps the label, the
+  // lit body stays.
   function pushKey(st, busy) {
     const ahead = st.ahead > 0 ? st.ahead : 0;
     const pushing = state.busy === "push";
     const lit = ahead > 0 || pushing;
-    if (!lit || (busy !== "" && !pushing)) {
+    // `busy` arrives as a boolean: build() computes state.busy !== "" and the
+    // disabled props below expect a boolean. The old string compare
+    // (`busy !== ""`) was true for BOTH booleans, so the lit green key could
+    // never render outside an in-flight push - Serge's "Push is not
+    // highlighted nor has a count" (2026-12-24). Truthiness is the contract.
+    if (!lit || (busy && !pushing)) {
       return ui.button({
         text: "Push",
         size: "small",
@@ -1512,22 +1532,21 @@ module.exports = plugin.defineWindow((ctx) => {
           ahead > 0
             ? `Push ${ahead} commit${ahead === 1 ? "" : "s"} to the upstream`
             : "Nothing to push - the branch is level with its upstream",
-        onPress: () => void run("push", { setUpstream: !st.upstream }, null),
+        onPress: () => doPush(st),
       });
     }
     return ui.col(
       {
         hover: "surface-hover",
         onPress: () => {
-          if (!busy) void run("push", { setUpstream: !st.upstream }, null);
+          if (!busy) doPush(st);
         },
       },
       [
-        ui.col({ h: 1, fill: "#3fb950", radius: 6 }),
         // The body is a col, not a row: the host kit renders literal hex
         // fills on col surfaces (the card spines prove it) but a row with a
         // hex fill came back unfilled on the live host, which left the lit
-        // key looking neutral. Count rides inline as "Push (N)".
+        // key looking neutral.
         ui.col({ fill: pushing ? "#238636" : "#2ea043", radius: 6, px: 10, py: 4 }, [
           ui.text(pushing ? "Pushing…" : `Push (${ahead})`, {
             size: 12,
@@ -1535,7 +1554,6 @@ module.exports = plugin.defineWindow((ctx) => {
             color: "#ffffff",
           }),
         ]),
-        ui.col({ h: 2, fill: "#1a7f37", radius: 6 }),
       ],
     );
   }
