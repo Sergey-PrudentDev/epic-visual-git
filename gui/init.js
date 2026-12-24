@@ -1101,7 +1101,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const anchorKey = `git-combo-${kind}-trigger`;
     return ui.button({
       key: anchorKey,
-      text: selected || placeholder,
+      text: `${selected || placeholder} ▾`,
       size: "small",
       variant: "outline",
       w: COMBO_W,
@@ -1239,7 +1239,12 @@ module.exports = plugin.defineWindow((ctx) => {
   // The old window's Branch card in structure, re-labeled for readability:
   // SWITCH / CREATE / MERGE sections, each a head over its controls, divided
   // apart. The branch lists live in the Popover (comboPopover) - the cards
-  // stay compact and never reflow when a list opens.
+  // stay compact and never reflow when a list opens. Each section's
+  // affirmative button lights up (primary) the moment its precondition is
+  // met - a picked branch, a typed name, a merge target - so the card glows
+  // exactly where you can act; Force stays the danger it is. The create
+  // field caps at 420pt: a branch name is short, and an uncapped input is
+  // an ocean the eye cannot find the button against.
   function branchCard(st, busy) {
     const target = st.branch || "HEAD";
     return card("branch", "Branch", null, [
@@ -1249,7 +1254,7 @@ module.exports = plugin.defineWindow((ctx) => {
         ui.button({
           text: "Switch",
           size: "small",
-          variant: "outline",
+          variant: state.switchSel ? "primary" : "outline",
           disabled: busy || !state.switchSel,
           loading: state.busy === "checkout",
           help: "git switch - refuses if your uncommitted changes would be overwritten",
@@ -1272,11 +1277,12 @@ module.exports = plugin.defineWindow((ctx) => {
           placeholder: "New branch name.",
           size: "small",
           grow: 1,
+          maxW: 420,
         }),
         ui.button({
           text: "Create & switch",
           size: "small",
-          variant: "outline",
+          variant: branchCreateEditor.Text().trim() !== "" ? "primary" : "outline",
           disabled: busy,
           loading: state.busy === "checkout",
           help: "git switch -c - creates the branch and checks it out",
@@ -1290,7 +1296,7 @@ module.exports = plugin.defineWindow((ctx) => {
         ui.button({
           text: "Merge",
           size: "small",
-          variant: "outline",
+          variant: state.mergeTarget ? "primary" : "outline",
           disabled: busy || !state.mergeTarget,
           loading: state.busy === "merge",
           help: "git merge --no-edit - if files conflict, the merge stays open in this panel for you to resolve",
