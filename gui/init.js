@@ -1063,10 +1063,11 @@ module.exports = plugin.defineWindow((ctx) => {
   // The old window's BranchCombo, rebuilt for host primitives. The host's
   // ui.select popup anchors away from its row and has no search, so the combo
   // is inline instead: a fixed-width trigger toggles a bordered, filterable
-  // list of the same width. The list is a SIBLING of the trigger's row,
-  // never nested inside it: a column growing inside a row overflows instead
-  // of pushing the card's following lines down, which is what made the open
-  // list paint over the next sub-line. The filter is a real editor, so its
+  // list. The list grows IN FLOW below its trigger - never pinned, never
+  // nested in a row: the host's `pin` mis-renders on the live surface (later
+  // siblings paint over it and its body clips to a sliver; 2026-12-24
+  // screenshots), while in-flow growth inside a card is proven here by the
+  // diff section and the history detail. The filter is a real editor, so its
   // Version is in the panel's memo key and the list narrows as you type.
   const COMBO_W = 230;
   function comboTrigger(kind, placeholder, selected) {
@@ -1085,14 +1086,15 @@ module.exports = plugin.defineWindow((ctx) => {
       },
     });
   }
-  // The open combo list: pinned OUT OF FLOW below the trigger, so opening it
-  // never changes the card's height; opaque surface + border keep the lines
-  // under it hidden. Ten rows then a scroll (the filter narrows first), the
-  // ahead/behind counts beside each branch, and a cancel that abandons the
-  // pick entirely.
+  // The open combo list: an in-flow plate under its trigger (see the COMBO_W
+  // note for why nothing is pinned). Ten rows then a scroll (the filter
+  // narrows first), ahead/behind counts beside each branch, a current marker,
+  // and a cancel that abandons the pick entirely. Before the branch list
+  // lands (~120ms after bind) the plate says so instead of showing a false
+  // "no branches".
   const COMBO_ROWS = 10;
   const COMBO_ROW_H = 24;
-  function comboList(options, selected, currentBranch, onPick, onCancel) {
+  function comboList(options, selected, currentBranch, onPick, onCancel, emptyText) {
     const filter = branchFilterEditor.Text().trim().toLowerCase();
     const shown = filter
       ? options.filter((o) => o.value.toLowerCase().includes(filter))
@@ -1102,18 +1104,12 @@ module.exports = plugin.defineWindow((ctx) => {
     for (const b of (state.branches && state.branches.remote) || []) {
       if (!byName[b.name]) byName[b.name] = b;
     }
-    return ui.col(
-      {
-        gap: 4,
-        w: COMBO_W,
-        pin: { top: 32, left: 0 },
-        fill: "surface-2",
-        border: PALETTE.border,
-        radius: 8,
-        pad: 4,
-      },
-      [
-        ui.row({ gap: 6, align: "center" }, [
+    const plate = { gap: 4, fill: "surface-2", border: PALETTE.border, radius: 8, pad: 4 };
+    if (!state.branches) {
+      return ui.col(plate, [ui.shimmer("Loading branches…", { color: "text-weak" })]);
+    }
+    return ui.col(plate, [
+      ui.row({ gap: 6, align: "center" }, [
           ui.field({
             editor: branchFilterEditor,
             placeholder: "Filter branches…",
@@ -1170,7 +1166,14 @@ module.exports = plugin.defineWindow((ctx) => {
                   ],
                 );
               })
-            : [ui.text("No branches match", { size: 11, color: "text-weaker", px: 6, py: 4 })],
+            : [
+                ui.text(filter ? "No branches match" : emptyText || "No branches", {
+                  size: 11,
+                  color: "text-weaker",
+                  px: 6,
+                  py: 4,
+                }),
+              ],
         ),
       ],
     );
@@ -1186,10 +1189,9 @@ module.exports = plugin.defineWindow((ctx) => {
     const sub = (text) => ui.text(text, { size: 11, color: PALETTE.label, wrap: true });
     return card("branch", "Branch", null, [
       sub("Switch to another branch"),
-      // Positioning parent: the trigger row is its only in-flow child, so the
-      // pinned list anchors right below the trigger and the card's height
-      // never changes when the list opens.
-      ui.col({ gap: 0 }, [
+      // The list grows in flow right under its trigger: the card opens up,
+      // nothing overlays, nothing clips.
+      ui.col({ gap: 4 }, [
         ui.row({ gap: 6, align: "center" }, [
           comboTrigger("switch", "Choose a branch.", state.switchSel),
           ui.button({
@@ -1217,6 +1219,7 @@ module.exports = plugin.defineWindow((ctx) => {
               st.branch,
               (value) => mutate(() => { state.switchSel = value; }),
               () => mutate(() => { state.switchSel = ""; }),
+              "No local branches yet",
             )
           : null,
       ]),
@@ -1239,7 +1242,7 @@ module.exports = plugin.defineWindow((ctx) => {
         }),
       ]),
       sub(`Merge another branch into "${st.branch || "HEAD"}"`),
-      ui.col({ gap: 0 }, [
+      ui.col({ gap: 4 }, [
         ui.row({ gap: 6, align: "center" }, [
           comboTrigger("merge", "Choose a branch to merge.", state.mergeTarget),
           ui.button({
@@ -1259,6 +1262,7 @@ module.exports = plugin.defineWindow((ctx) => {
               st.branch,
               (value) => mutate(() => { state.mergeTarget = value; }),
               () => mutate(() => { state.mergeTarget = ""; }),
+              "No other local branches to merge",
             )
           : null,
       ]),
