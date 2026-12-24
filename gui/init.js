@@ -994,6 +994,29 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   // --------------------------------------------------------------- view --
+  // The in-flight RPC's friendly name for the header's busy chip. run()
+  // sets state.busy to the method; anything unmapped still reads honestly.
+  const BUSY_VERBS = {
+    abort: "Aborting…",
+    applyCommit: "Applying…",
+    checkout: "Switching…",
+    checkoutFile: "Restoring…",
+    commit: "Committing…",
+    discard: "Discarding…",
+    fetch: "Fetching…",
+    init: "Initializing…",
+    merge: "Merging…",
+    openFolder: "Opening…",
+    openTerminal: "Opening…",
+    pull: "Pulling…",
+    push: "Pushing…",
+    prLink: "Linking PR…",
+    revertCommit: "Reverting…",
+    setRemote: "Setting remote…",
+    stage: "Staging…",
+    unstage: "Unstaging…",
+  };
+
   function header(st, busy) {
     const tags = [];
     if (st && st.isRepo) {
@@ -1001,18 +1024,20 @@ module.exports = plugin.defineWindow((ctx) => {
       if (st.behind > 0) tags.push(chip(`↓${st.behind}`, PALETTE.red, { mono: true, tabular: true }));
     }
     const current = state.branches && state.branches.current ? state.branches.current : "";
+    const branchName = current || (st && st.isRepo ? st.branch || "detached HEAD" : st ? "Not a repository" : "…");
     return ui.row({ gap: 6, align: "center" }, [
       ui.icon("branch", { size: 14, color: PALETTE.accent }),
       // The old window's header showed the checked-out branch as a tag; the
       // Branch card below owns switching, forcing, creating and merging.
-      ui.text(current || (st && st.isRepo ? st.branch || "detached HEAD" : st ? "Not a repository" : "…"), {
-        size: 12,
-        weight: "semibold",
+      ui.text(branchName, {
+        size: 13,
+        weight: "bold",
         color: current || (st && st.isRepo) ? PALETTE.accent : "text-weak",
         truncate: true,
         grow: 1,
         selectable: true,
       }),
+      state.busy ? chip(BUSY_VERBS[state.busy] || "Working…", PALETTE.accent, { size: 10 }) : null,
       ...tags,
       ui.iconButton({
         icon: "refresh",
@@ -1118,13 +1143,18 @@ module.exports = plugin.defineWindow((ctx) => {
     for (const b of (state.branches && state.branches.remote) || []) {
       if (!byName[b.name]) byName[b.name] = b;
     }
+    // Explicit numeric width, never "full": the anchored overlay shrink-wraps
+    // its content, so a percentage width resolves against nothing and the
+    // whole popover collapses to a sliver (2026-12-24 screenshots). The
+    // spec's width field evidently does not reach plugin popovers, so the
+    // content carries the 230pt the trigger carries.
     if (!state.branches) {
-      return ui.col({ pad: 6, w: "full" }, [
+      return ui.col({ pad: 6, w: COMBO_W }, [
         ui.shimmer("Loading branches…", { color: "text-weak" }),
       ]);
     }
     return ui.col(
-      { gap: 4, w: "full", fill: "surface-2", border: PALETTE.border, radius: 8, pad: 4 },
+      { gap: 4, w: COMBO_W, fill: "surface-2", border: PALETTE.border, radius: 8, pad: 4 },
       [
         ui.row({ gap: 6, align: "center" }, [
           ui.field({
@@ -1581,6 +1611,9 @@ module.exports = plugin.defineWindow((ctx) => {
   // The header carries the per-file undo: Discard restores the file from
   // HEAD (armed first, because it destroys uncommitted work).
   function diffSection(st, busy) {
+    // Lines first: diffLines() refreshes the cache the +/- chips read, and a
+    // cache hit costs nothing on redraw.
+    const built = state.diffLoading || state.diffError ? null : diffLines();
     let body;
     if (state.diffLoading) {
       body = ui.shimmer("Reading diff…", { color: "text-weak" });
@@ -1589,7 +1622,7 @@ module.exports = plugin.defineWindow((ctx) => {
     } else {
       body = ui.col(
         { gap: 0, scrollY: true, scrollX: true, maxH: 320, border: PALETTE.border, radius: 8, pad: 6 },
-        diffLines(),
+        built,
       );
     }
     const file = st && st.files.find((f) => f.path === state.diffPath);
@@ -1607,6 +1640,18 @@ module.exports = plugin.defineWindow((ctx) => {
           help: state.diffPath,
         }),
         file ? chip(`${file.index || " "}${file.worktree || " "}`, fileColor(file), { mono: true, size: 11 }) : null,
+        // The file's size at a glance: content-line counts from the cached
+        // walk (file headers excluded, so +/- never double-counts plumbing).
+        ...(built && (diffCache.adds > 0 || diffCache.dels > 0)
+          ? [
+              diffCache.adds > 0
+                ? chip(`+${diffCache.adds}`, PALETTE.green, { mono: true, tabular: true, size: 10 })
+                : null,
+              diffCache.dels > 0
+                ? chip(`-${diffCache.dels}`, PALETTE.red, { mono: true, tabular: true, size: 10 })
+                : null,
+            ]
+          : []),
         differsFromHead
           ? ui.button({
               text: armed ? "Confirm discard?" : "Discard",
@@ -1646,20 +1691,23 @@ module.exports = plugin.defineWindow((ctx) => {
   // are cached until the next diff actually loads (diffVersion bumps), so a
   // refresh event never re-walks thousands of lines.
   const DIFF_LINE_CAP = 1500;
-  let diffCache = { version: -1, nodes: null };
+  let diffCache = { version: -1, nodes: null, adds: 0, dels: 0 };
 
   function diffLines() {
     if (diffCache.version === state.diffVersion && diffCache.nodes) return diffCache.nodes;
     const all = state.diffText.split(/\r?\n/);
     const lines = all.slice(0, DIFF_LINE_CAP);
     const children = [];
+    let adds = 0;
+    let dels = 0;
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
       let color = "text-weak";
-      if (line.startsWith("+")) color = "status-success";
-      else if (line.startsWith("-")) color = "status-danger";
-      else if (line.startsWith("@@")) color = PALETTE.accent;
-      else if (
+      // File headers first: "+++ b/x" and "--- a/x" start with +/- but are
+      // metadata, not content. They used to paint green/red because the
+      // content checks came first; headers now read faint like the rest of
+      // the diff plumbing, and the +/- chips below count content only.
+      if (
         line.startsWith("diff ") ||
         line.startsWith("index ") ||
         line.startsWith("+++ ") ||
@@ -1668,6 +1716,14 @@ module.exports = plugin.defineWindow((ctx) => {
         line.startsWith("deleted file ")
       ) {
         color = "text-faint";
+      } else if (line.startsWith("+")) {
+        color = "status-success";
+        adds++;
+      } else if (line.startsWith("-")) {
+        color = "status-danger";
+        dels++;
+      } else if (line.startsWith("@@")) {
+        color = PALETTE.accent;
       }
       children.push(ui.text(line || " ", { mono: true, size: 11, color, noWrap: true }));
     }
@@ -1680,11 +1736,11 @@ module.exports = plugin.defineWindow((ctx) => {
         }),
       );
     }
-    diffCache = { version: state.diffVersion, nodes: children };
+    diffCache = { version: state.diffVersion, nodes: children, adds, dels };
     return children;
   }
 
-  function historyRow(c, busy) {
+  function historyRow(c, busy, isHead) {
     return ui.col({ gap: 1, px: 6, py: 3 }, [
       ui.row({ gap: 6, align: "center" }, [
         // Clicking the commit opens its file detail (the old window's
@@ -1694,6 +1750,7 @@ module.exports = plugin.defineWindow((ctx) => {
           [
             ui.text(c.subject, { size: 12, truncate: true, grow: 1, help: c.subject }),
             ui.row({ gap: 6, align: "center" }, [
+              isHead ? chip("HEAD", PALETTE.green, { size: 10 }) : null,
               chip(c.hash.slice(0, 7), PALETTE.accent, { mono: true, size: 10 }),
               ui.text([c.author, c.when].filter(Boolean).join(" · "), {
                 size: 10,
@@ -1748,7 +1805,8 @@ module.exports = plugin.defineWindow((ctx) => {
               ui.row({ gap: 6, align: "center", px: 6, py: 2 }, [
                 ui.text(f.status, { mono: true, size: 11, color: "text-weaker", w: 14 }),
                 ui.text(f.path, { mono: true, size: 11, truncate: true, grow: 1, help: f.path }),
-                ui.text(`+${f.additions} -${f.deletions}`, { size: 10, color: "text-weaker", tabular: true }),
+                ui.text(`+${f.additions}`, { size: 10, color: f.additions > 0 ? PALETTE.green : "text-weaker", tabular: true }),
+                ui.text(`-${f.deletions}`, { size: 10, color: f.deletions > 0 ? PALETTE.red : "text-weaker", tabular: true }),
                 ui.button({
                   text: "Checkout",
                   size: "small",
@@ -1790,9 +1848,10 @@ module.exports = plugin.defineWindow((ctx) => {
     } else if (!state.log.length) {
       rows.push(ui.text("No commits yet", { size: 12, color: "text-weaker", py: 4 }));
     } else {
-      for (const c of state.log) {
-        rows.push(historyRow(c, busy));
-        if (state.showHash === c.hash) rows.push(historyDetail());
+      for (let i = 0; i < state.log.length; i++) {
+        // log is in git-log order: row 0 is HEAD and carries the marker.
+        rows.push(historyRow(state.log[i], busy, i === 0));
+        if (state.showHash === state.log[i].hash) rows.push(historyDetail());
       }
     }
     return ui.col({ gap: 0, scrollY: true, maxH: 280, border: PALETTE.border, radius: 8 }, rows);
@@ -2024,7 +2083,26 @@ module.exports = plugin.defineWindow((ctx) => {
     children.push(finderCard(busy));
     if (state.lastOp) children.push(opRow());
     children.push(ui.divider());
-    children.push(ui.row({ justify: "center" }, [ui.text(CREDIT, { size: 10, color: PALETTE.label })]));
+    // Status bar: the rooted path on the long, growing end and the credit
+    // pinned on the short one - the path takes the space it needs, the
+    // credit never truncates or wraps. (Content-driven split; the golden
+    // section governs the panel's fixed splits, not this bar.)
+    const rootPath = state.root || state.directory || "";
+    children.push(
+      ui.row({ gap: 8, align: "center" }, [
+        rootPath
+          ? ui.text(rootPath, {
+              mono: true,
+              size: 10,
+              color: "text-faint",
+              truncate: true,
+              grow: 1,
+              help: rootPath,
+            })
+          : ui.col({ grow: 1 }),
+        ui.text(CREDIT, { size: 10, color: PALETTE.label }),
+      ]),
+    );
     phase("built");
     return ui.col({ pad: 10, gap: 10, scrollY: true, grow: 1 }, children);
   }
