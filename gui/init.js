@@ -2083,26 +2083,10 @@ module.exports = plugin.defineWindow((ctx) => {
     children.push(finderCard(busy));
     if (state.lastOp) children.push(opRow());
     children.push(ui.divider());
-    // Status bar: the rooted path on the long, growing end and the credit
-    // pinned on the short one - the path takes the space it needs, the
-    // credit never truncates or wraps. (Content-driven split; the golden
-    // section governs the panel's fixed splits, not this bar.)
-    const rootPath = state.root || state.directory || "";
-    children.push(
-      ui.row({ gap: 8, align: "center" }, [
-        rootPath
-          ? ui.text(rootPath, {
-              mono: true,
-              size: 10,
-              color: "text-faint",
-              truncate: true,
-              grow: 1,
-              help: rootPath,
-            })
-          : ui.col({ grow: 1 }),
-        ui.text(CREDIT, { size: 10, color: PALETTE.label }),
-      ]),
-    );
+    // The path lives where it is actionable (the root-override row above
+    // names it when the panel is rooted away from the workspace); repeating
+    // it down here was noise. The credit stays the footer's only content.
+    children.push(ui.row({ justify: "center" }, [ui.text(CREDIT, { size: 10, color: PALETTE.label })]));
     phase("built");
     return ui.col({ pad: 10, gap: 10, scrollY: true, grow: 1 }, children);
   }
