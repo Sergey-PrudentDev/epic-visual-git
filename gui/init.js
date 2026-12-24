@@ -23,6 +23,7 @@ module.exports = plugin.defineWindow((ctx) => {
   const layout = ctx.GetService("Layout");
   const toast = ctx.GetService("Toast");
   const system = ctx.GetService("System");
+  const popover = ctx.GetService("Popover");
 
   // --------------------------------------------------------------- state --
   // Plain closure state. `version` is the redraw signal: Fire() bumps its
@@ -56,7 +57,6 @@ module.exports = plugin.defineWindow((ctx) => {
     finderErr: "",
     finderPage: 0,
     closed: {}, // per-card collapse state (the old window's collapsedCards)
-    comboOpen: "", // which branch combo's inline list is open ("switch"|"merge")
     armedDiscard: "", // file whose Discard button awaits its confirm click
     mergeTarget: "", // branch the Merge button joins into HEAD
     showHash: "", // commit whose file detail the history shows
@@ -561,7 +561,7 @@ module.exports = plugin.defineWindow((ctx) => {
         state.finderErr = "";
         state.finderPage = 0;
         state.mergeTarget = "";
-        state.comboOpen = "";
+        if (popover.IsOpen(COMBO_POPOVER_ID)) popover.Close();
         state.armedDiscard = "";
         branchFilterEditor.SetText("");
         state.showHash = "";
@@ -1060,56 +1060,73 @@ module.exports = plugin.defineWindow((ctx) => {
     if (out && out.ok !== false && !disposed) mutate(() => { state.switchSel = ""; });
   }
 
-  // The old window's BranchCombo, rebuilt for host primitives. The host's
-  // ui.select popup anchors away from its row and has no search, so the combo
-  // is inline instead: a fixed-width trigger toggles a bordered, filterable
-  // list. The list grows IN FLOW below its trigger - never pinned, never
-  // nested in a row: the host's `pin` mis-renders on the live surface (later
-  // siblings paint over it and its body clips to a sliver; 2026-12-24
-  // screenshots), while in-flow growth inside a card is proven here by the
-  // diff section and the history detail. The filter is a real editor, so its
-  // Version is in the panel's memo key and the list narrows as you type.
+  // The old window's BranchCombo, now on the host's Popover service: the
+  // host places the floating list beside its trigger, owns focus, Escape and
+  // outside-click dismissal, and returns focus to the trigger - zero layout
+  // shift when a list opens. (The earlier `pin` overlay mis-rendered on the
+  // live host; the in-flow plate that replaced it worked but pushed the
+  // cards below down.) Reactivity is the panel's own: every version.Fire()
+  // advances this half's epoch, which invalidates every surface of the half -
+  // the open popover included - and the filter's Text() read is recorded as
+  // an editor dep, so keystrokes re-run the body. One editor serves both
+  // combos; opening one clears it, so a list never opens pre-narrowed.
   const COMBO_W = 230;
+  const COMBO_POPOVER_ID = "git-branch-combo";
   function comboTrigger(kind, placeholder, selected) {
-    const open = state.comboOpen === kind;
+    const anchorKey = `git-combo-${kind}-trigger`;
     return ui.button({
+      key: anchorKey,
       text: selected || placeholder,
       size: "small",
       variant: "outline",
       w: COMBO_W,
       disabled: state.busy !== "",
       onPress: () => {
-        mutate(() => {
-          state.comboOpen = open ? "" : kind;
-          if (!open) branchFilterEditor.SetText("");
+        branchFilterEditor.SetText("");
+        popover.Toggle({
+          id: COMBO_POPOVER_ID,
+          anchorKey,
+          triggerKey: anchorKey,
+          side: "bottom",
+          align: "start",
+          gap: 4,
+          data: { kind },
         });
       },
     });
   }
-  // The open combo list: an in-flow plate under its trigger (see the COMBO_W
-  // note for why nothing is pinned). Ten rows then a scroll (the filter
-  // narrows first), ahead/behind counts beside each branch, a current marker,
-  // and a cancel that abandons the pick entirely. Before the branch list
-  // lands (~120ms after bind) the plate says so instead of showing a false
-  // "no branches".
+  // The popover body for one combo. The host draws the floating frame; this
+  // is its content: a filter row over a ten-row-then-scroll list, with
+  // ahead/behind counts beside each branch, a current marker, the selected
+  // branch highlighted, and a cancel that abandons the pick entirely. Before
+  // the branch list lands (~120ms after bind) the body says so instead of
+  // showing a false "no branches".
   const COMBO_ROWS = 10;
   const COMBO_ROW_H = 24;
-  function comboList(options, selected, currentBranch, onPick, onCancel, emptyText) {
+  function comboPopover(kind) {
+    if (kind !== "switch" && kind !== "merge") return null;
+    const st = state.status;
+    const current = (st && st.branch) || "";
+    const selected = kind === "merge" ? state.mergeTarget : state.switchSel;
+    const names = ((state.branches && state.branches.local) || []).map((b) => b.name);
+    const candidates = kind === "merge" ? names.filter((n) => n !== current) : names;
+    const emptyText = kind === "merge" ? "No other local branches to merge" : "No local branches yet";
     const filter = branchFilterEditor.Text().trim().toLowerCase();
-    const shown = filter
-      ? options.filter((o) => o.value.toLowerCase().includes(filter))
-      : options;
+    const shown = filter ? candidates.filter((n) => n.toLowerCase().includes(filter)) : candidates;
     const byName = {};
     for (const b of (state.branches && state.branches.local) || []) byName[b.name] = b;
     for (const b of (state.branches && state.branches.remote) || []) {
       if (!byName[b.name]) byName[b.name] = b;
     }
-    const plate = { gap: 4, fill: "surface-2", border: PALETTE.border, radius: 8, pad: 4 };
     if (!state.branches) {
-      return ui.col(plate, [ui.shimmer("Loading branches…", { color: "text-weak" })]);
+      return ui.col({ pad: 6, w: "full" }, [
+        ui.shimmer("Loading branches…", { color: "text-weak" }),
+      ]);
     }
-    return ui.col(plate, [
-      ui.row({ gap: 6, align: "center" }, [
+    return ui.col(
+      { gap: 4, w: "full", fill: "surface-2", border: PALETTE.border, radius: 8, pad: 4 },
+      [
+        ui.row({ gap: 6, align: "center" }, [
           ui.field({
             editor: branchFilterEditor,
             placeholder: "Filter branches…",
@@ -1123,19 +1140,18 @@ module.exports = plugin.defineWindow((ctx) => {
             variant: "ghost",
             size: "small",
             onPress: () => {
-              mutate(() => {
-                state.comboOpen = "";
-                branchFilterEditor.SetText("");
-              });
-              onCancel();
+              popover.Close();
+              branchFilterEditor.SetText("");
+              if (kind === "merge") mutate(() => { state.mergeTarget = ""; });
+              else mutate(() => { state.switchSel = ""; });
             },
           }),
         ]),
         ui.col(
           { gap: 0, scrollY: true, maxH: COMBO_ROWS * COMBO_ROW_H },
           shown.length
-            ? shown.map((o) => {
-                const b = byName[o.value];
+            ? shown.map((name) => {
+                const b = byName[name];
                 return ui.row(
                   {
                     gap: 6,
@@ -1143,31 +1159,30 @@ module.exports = plugin.defineWindow((ctx) => {
                     px: 6,
                     py: 3,
                     hover: "surface-hover",
-                    fill: o.value === selected ? "surface-selected" : undefined,
+                    fill: name === selected ? "surface-selected" : undefined,
                     onPress: () => {
-                      mutate(() => {
-                        state.comboOpen = "";
-                        branchFilterEditor.SetText("");
-                      });
-                      onPick(o.value);
+                      popover.Close();
+                      branchFilterEditor.SetText("");
+                      if (kind === "merge") mutate(() => { state.mergeTarget = name; });
+                      else mutate(() => { state.switchSel = name; });
                     },
                   },
                   [
-                    ui.text(o.value, { mono: true, size: 12, truncate: true, grow: 1 }),
+                    ui.text(name, { mono: true, size: 12, truncate: true, grow: 1 }),
                     b && b.ahead > 0
                       ? ui.text(`+${b.ahead}`, { size: 10, tabular: true, color: PALETTE.green })
                       : null,
                     b && b.behind > 0
                       ? ui.text(`-${b.behind}`, { size: 10, tabular: true, color: PALETTE.red })
                       : null,
-                    o.value === currentBranch
+                    name === current
                       ? ui.text("current", { size: 10, color: PALETTE.accent })
                       : null,
                   ],
                 );
               })
             : [
-                ui.text(filter ? "No branches match" : emptyText || "No branches", {
+                ui.text(filter ? "No branches match" : emptyText, {
                   size: 11,
                   color: "text-weaker",
                   px: 6,
@@ -1180,48 +1195,32 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   // The old window's Branch card, verbatim in structure: switch row, create
-  // row, merge row, each with its own sub-line naming what it does.
+  // row, merge row, each with its own sub-line naming what it does. The
+  // branch lists live in the Popover (comboPopover) - the cards stay compact
+  // and never reflow when a list opens.
   function branchCard(st, busy) {
-    const locals = ((state.branches && state.branches.local) || []).map((b) => ({
-      value: b.name,
-      label: b.name,
-    }));
     const sub = (text) => ui.text(text, { size: 11, color: PALETTE.label, wrap: true });
     return card("branch", "Branch", null, [
       sub("Switch to another branch"),
-      // The list grows in flow right under its trigger: the card opens up,
-      // nothing overlays, nothing clips.
-      ui.col({ gap: 4 }, [
-        ui.row({ gap: 6, align: "center" }, [
-          comboTrigger("switch", "Choose a branch.", state.switchSel),
-          ui.button({
-            text: "Switch",
-            size: "small",
-            variant: "outline",
-            disabled: busy || !state.switchSel,
-            loading: state.busy === "checkout",
-            help: "git switch - refuses if your uncommitted changes would be overwritten",
-            onPress: () => void doSwitch(false),
-          }),
-          ui.button({
-            text: "Force",
-            size: "small",
-            variant: "danger",
-            disabled: busy || !state.switchSel,
-            help: "git switch --discard-changes - destroys uncommitted changes",
-            onPress: () => void doSwitch(true),
-          }),
-        ]),
-        state.comboOpen === "switch"
-          ? comboList(
-              locals,
-              state.switchSel,
-              st.branch,
-              (value) => mutate(() => { state.switchSel = value; }),
-              () => mutate(() => { state.switchSel = ""; }),
-              "No local branches yet",
-            )
-          : null,
+      ui.row({ gap: 6, align: "center" }, [
+        comboTrigger("switch", "Choose a branch.", state.switchSel),
+        ui.button({
+          text: "Switch",
+          size: "small",
+          variant: "outline",
+          disabled: busy || !state.switchSel,
+          loading: state.busy === "checkout",
+          help: "git switch - refuses if your uncommitted changes would be overwritten",
+          onPress: () => void doSwitch(false),
+        }),
+        ui.button({
+          text: "Force",
+          size: "small",
+          variant: "danger",
+          disabled: busy || !state.switchSel,
+          help: "git switch --discard-changes - destroys uncommitted changes",
+          onPress: () => void doSwitch(true),
+        }),
       ]),
       sub(`Create a new branch from "${st.branch || "HEAD"}"`),
       ui.row({ gap: 6, align: "center" }, [
@@ -1242,29 +1241,17 @@ module.exports = plugin.defineWindow((ctx) => {
         }),
       ]),
       sub(`Merge another branch into "${st.branch || "HEAD"}"`),
-      ui.col({ gap: 4 }, [
-        ui.row({ gap: 6, align: "center" }, [
-          comboTrigger("merge", "Choose a branch to merge.", state.mergeTarget),
-          ui.button({
-            text: "Merge",
-            size: "small",
-            variant: "outline",
-            disabled: busy || !state.mergeTarget,
-            loading: state.busy === "merge",
-            help: "git merge --no-edit - if files conflict, the merge stays open in this panel for you to resolve",
-            onPress: () => void doMerge(),
-          }),
-        ]),
-        state.comboOpen === "merge"
-          ? comboList(
-              locals.filter((b) => b.value !== st.branch),
-              state.mergeTarget,
-              st.branch,
-              (value) => mutate(() => { state.mergeTarget = value; }),
-              () => mutate(() => { state.mergeTarget = ""; }),
-              "No other local branches to merge",
-            )
-          : null,
+      ui.row({ gap: 6, align: "center" }, [
+        comboTrigger("merge", "Choose a branch to merge.", state.mergeTarget),
+        ui.button({
+          text: "Merge",
+          size: "small",
+          variant: "outline",
+          disabled: busy || !state.mergeTarget,
+          loading: state.busy === "merge",
+          help: "git merge --no-edit - if files conflict, the merge stays open in this panel for you to resolve",
+          onPress: () => void doMerge(),
+        }),
       ]),
     ], null, PALETTE.purple);
   }
@@ -2081,7 +2068,10 @@ module.exports = plugin.defineWindow((ctx) => {
       // as an orphaned span:build-start (or plain silence) in the diag file.
       renderCount++;
       ensure(props.sessionId, props.directory, false);
-      const key = `${props.sessionId}|${version.Version()}|${commitEditor.Version()}|${branchCreateEditor.Version()}|${remoteEditor.Version()}|${branchFilterEditor.Version()}`;
+      // The filter editor is NOT in this key anymore: the branch lists live
+      // in the Popover now, so a keystroke there must not rebuild the panel
+      // tree - the popover's own surface re-runs on the editor dep instead.
+      const key = `${props.sessionId}|${version.Version()}|${commitEditor.Version()}|${branchCreateEditor.Version()}|${remoteEditor.Version()}`;
       return view.Memo(
         "root",
         key,
@@ -2097,6 +2087,20 @@ module.exports = plugin.defineWindow((ctx) => {
     },
     onFocus(props) {
       ensure(props.sessionId, props.directory, true);
+    },
+  });
+
+  // The branch combos' floating list: one popover serves both triggers, the
+  // open data's `kind` says which combo it belongs to. The host owns
+  // placement (flip/clamp at the window edges), focus, Escape and
+  // outside-click dismissal; the body re-runs on every version.Fire() (a
+  // fire advances this half's epoch, invalidating every surface) and on
+  // every filter keystroke (the Text() read is a recorded editor dep).
+  ctx.AddPopover({
+    id: COMBO_POPOVER_ID,
+    width: COMBO_W,
+    render(_view, props) {
+      return comboPopover(props && props.data && props.data.kind);
     },
   });
 
