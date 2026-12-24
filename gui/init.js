@@ -1224,14 +1224,26 @@ module.exports = plugin.defineWindow((ctx) => {
     );
   }
 
-  // The old window's Branch card, verbatim in structure: switch row, create
-  // row, merge row, each with its own sub-line naming what it does. The
-  // branch lists live in the Popover (comboPopover) - the cards stay compact
-  // and never reflow when a list opens.
+  // One step below cardLabel: a compact uppercase section head with a thin
+  // spine, plus an optional weak note ("from \"main\""). The three operations
+  // in the Branch card each get one, so the card reads as three labeled
+  // sections instead of a run of gray sentences and buttons.
+  function branchSubLabel(text, note) {
+    return ui.row({ gap: 6, align: "center" }, [
+      ui.col({ w: 2, h: 9, fill: PALETTE.purple, radius: 1 }),
+      ui.text(text.toUpperCase(), { size: 10, weight: "bold", color: PALETTE.label }),
+      note ? ui.text(note, { size: 10, color: "text-weaker", truncate: true }) : null,
+    ]);
+  }
+
+  // The old window's Branch card in structure, re-labeled for readability:
+  // SWITCH / CREATE / MERGE sections, each a head over its controls, divided
+  // apart. The branch lists live in the Popover (comboPopover) - the cards
+  // stay compact and never reflow when a list opens.
   function branchCard(st, busy) {
-    const sub = (text) => ui.text(text, { size: 11, color: PALETTE.label, wrap: true });
+    const target = st.branch || "HEAD";
     return card("branch", "Branch", null, [
-      sub("Switch to another branch"),
+      branchSubLabel("Switch", null),
       ui.row({ gap: 6, align: "center" }, [
         comboTrigger("switch", "Choose a branch.", state.switchSel),
         ui.button({
@@ -1252,7 +1264,8 @@ module.exports = plugin.defineWindow((ctx) => {
           onPress: () => void doSwitch(true),
         }),
       ]),
-      sub(`Create a new branch from "${st.branch || "HEAD"}"`),
+      ui.divider(),
+      branchSubLabel("Create", `from "${target}"`),
       ui.row({ gap: 6, align: "center" }, [
         ui.field({
           editor: branchCreateEditor,
@@ -1270,7 +1283,8 @@ module.exports = plugin.defineWindow((ctx) => {
           onPress: () => void doCreateBranch(),
         }),
       ]),
-      sub(`Merge another branch into "${st.branch || "HEAD"}"`),
+      ui.divider(),
+      branchSubLabel("Merge", `into "${target}"`),
       ui.row({ gap: 6, align: "center" }, [
         comboTrigger("merge", "Choose a branch to merge.", state.mergeTarget),
         ui.button({
