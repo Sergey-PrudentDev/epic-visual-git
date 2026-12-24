@@ -913,15 +913,45 @@ module.exports = plugin.defineWindow((ctx) => {
     green: "#3fb950",
     red: "#f85149",
     warn: "#d29922",
+    purple: "#bc8cff",
     border: "#30363d",
     hover: "#21262d",
     label: "#8b949e",
   };
   const CREDIT = "Epic Visual Git — PrudentDev — https://PrudentDev.com";
 
-  function cardLabel(text) {
+  // A pill: a small bordered surface-2 capsule carrying one colored datum.
+  // The panel's atomic unit since the design pass - sync tags, change counts,
+  // commit hashes and the clean-tree mark all compose from it, so every
+  // accent reads the same way wherever it appears.
+  function chip(text, color, o) {
+    const opt = o || {};
+    return ui.row(
+      {
+        gap: 4,
+        align: "center",
+        fill: opt.fill || "surface-2",
+        border: opt.border || PALETTE.border,
+        radius: 6,
+        px: 6,
+        py: 2,
+      },
+      [
+        ui.text(text, {
+          size: opt.size || 10,
+          weight: opt.weight || "semibold",
+          color,
+          mono: !!opt.mono,
+          tabular: !!opt.tabular,
+          truncate: !!opt.truncate,
+        }),
+      ],
+    );
+  }
+
+  function cardLabel(text, hue) {
     return ui.row({ gap: 6, align: "center" }, [
-      ui.col({ w: 3, h: 11, fill: PALETTE.accent, radius: 2 }),
+      ui.col({ w: 3, h: 11, fill: hue || PALETTE.accent, radius: 2 }),
       ui.text(text.toUpperCase(), { size: 10, weight: "bold", color: PALETTE.label }),
     ]);
   }
@@ -932,9 +962,9 @@ module.exports = plugin.defineWindow((ctx) => {
   // Changes card can carry its counts inside the label like the old window.
   // Only the chevron+label region is pressable: head-slot buttons live
   // OUTSIDE it, so a click on them never doubles as a collapse toggle.
-  function card(key, label, headRight, children, onToggle) {
+  function card(key, label, headRight, children, onToggle, hue) {
     const closed = !!state.closed[key];
-    const labelNode = typeof label === "string" ? cardLabel(label) : label;
+    const labelNode = typeof label === "string" ? cardLabel(label, hue) : label;
     return ui.col({ gap: 8, border: PALETTE.border, radius: 12, pad: 11 }, [
       ui.row(
         { gap: 7, align: "center" },
@@ -967,8 +997,8 @@ module.exports = plugin.defineWindow((ctx) => {
   function header(st, busy) {
     const tags = [];
     if (st && st.isRepo) {
-      if (st.ahead > 0) tags.push(`↑${st.ahead}`);
-      if (st.behind > 0) tags.push(`↓${st.behind}`);
+      if (st.ahead > 0) tags.push(chip(`↑${st.ahead}`, PALETTE.green, { mono: true, tabular: true }));
+      if (st.behind > 0) tags.push(chip(`↓${st.behind}`, PALETTE.red, { mono: true, tabular: true }));
     }
     const current = state.branches && state.branches.current ? state.branches.current : "";
     return ui.row({ gap: 6, align: "center" }, [
@@ -983,9 +1013,7 @@ module.exports = plugin.defineWindow((ctx) => {
         grow: 1,
         selectable: true,
       }),
-      tags.length
-        ? ui.text(tags.join(" "), { size: 11, mono: true, tabular: true, color: "text-weak" })
-        : null,
+      ...tags,
       ui.iconButton({
         icon: "refresh",
         label: "Refresh",
@@ -1234,7 +1262,7 @@ module.exports = plugin.defineWindow((ctx) => {
             )
           : null,
       ]),
-    ]);
+    ], null, PALETTE.purple);
   }
 
   function remoteRow(busy) {
@@ -1265,6 +1293,7 @@ module.exports = plugin.defineWindow((ctx) => {
   function mergeBanner(busy) {
     return ui.col({ gap: 6, fill: "status-warning-bg", radius: 6, pad: 8 }, [
       ui.row({ gap: 8, align: "center" }, [
+        ui.col({ w: 3, h: 12, fill: PALETTE.warn, radius: 2 }),
         ui.text(
           "Merge in progress. Resolve the conflicts and commit, or abort to restore HEAD.",
           { size: 12, color: "status-warning", grow: 1, wrap: true },
@@ -1365,15 +1394,15 @@ module.exports = plugin.defineWindow((ctx) => {
   // card label, conflicts appended in red. card() takes that node directly.
   function changesLabel(st) {
     const conflicts = st.files.filter(isConflict).length;
+    // Counts left the uppercase run and became color-coded chips: the same
+    // facts, scannable at a glance, and a quiet tree stays a short label.
     return ui.row({ gap: 6, align: "center" }, [
-      ui.col({ w: 3, h: 11, fill: PALETTE.accent, radius: 2 }),
-      ui.text(
-        `Changes — ${st.staged} staged, ${st.unstaged} modified, ${st.untracked} untracked`.toUpperCase(),
-        { size: 10, weight: "bold", color: PALETTE.label, truncate: true },
-      ),
-      conflicts > 0
-        ? ui.text(`, ${conflicts} CONFLICTED`, { size: 10, weight: "bold", color: PALETTE.red })
-        : null,
+      ui.col({ w: 3, h: 11, fill: PALETTE.green, radius: 2 }),
+      ui.text("Changes", { size: 10, weight: "bold", color: PALETTE.label }),
+      st.staged > 0 ? chip(`${st.staged} staged`, PALETTE.green, { tabular: true }) : null,
+      st.unstaged > 0 ? chip(`${st.unstaged} modified`, PALETTE.warn, { tabular: true }) : null,
+      st.untracked > 0 ? chip(`${st.untracked} untracked`, "text-weak", { tabular: true }) : null,
+      conflicts > 0 ? chip(`${conflicts} conflicted`, PALETTE.red, { tabular: true }) : null,
     ]);
   }
 
@@ -1417,6 +1446,7 @@ module.exports = plugin.defineWindow((ctx) => {
         onPress: () => void selectFile(f.path),
       },
       [
+        selected ? ui.col({ w: 3, h: 12, fill: PALETTE.accent, radius: 2 }) : null,
         ui.text(`${f.index || " "}${f.worktree || " "}`, {
           mono: true,
           tabular: true,
@@ -1466,9 +1496,9 @@ module.exports = plugin.defineWindow((ctx) => {
   const FILE_ROW_CAP = 80;
   function fileList(st, busy) {
     if (!st.files.length) {
-      // The old window's centered green pill.
+      // The old window's centered green pill, now an actual chip.
       return ui.row({ gap: 6, align: "center", justify: "center", py: 6 }, [
-        ui.text("✓ working tree clean", { size: 11, color: PALETTE.green }),
+        chip("✓ working tree clean", PALETTE.green, { size: 11 }),
       ]);
     }
     const capped = st.files.length > FILE_ROW_CAP;
@@ -1480,8 +1510,10 @@ module.exports = plugin.defineWindow((ctx) => {
         color: "text-weaker",
         wrap: true,
       }),
+      // Golden split while the diff is open: the diff is the focal pane and
+      // takes the 62% (320px), the list its 38% (198px) - 320/518 = 0.618.
       ui.col(
-        { gap: 0, scrollY: true, maxH: 320, border: PALETTE.border, radius: 8 },
+        { gap: 0, scrollY: true, maxH: state.diffPath ? 198 : 320, border: PALETTE.border, radius: 8 },
         ui.each(
           shown,
           (f) => f.path,
@@ -1530,22 +1562,26 @@ module.exports = plugin.defineWindow((ctx) => {
     ]);
   }
 
+  // The last operation's verdict as a banner: the spine and icon carry the
+  // result's color, the surface-2 plate lifts it off the card stack.
   function opRow() {
     const op = state.lastOp;
-    return ui.row({ gap: 6, align: "center" }, [
-      ui.icon(op.ok ? "check" : "close", {
-        size: 12,
-        color: op.ok ? "status-success" : "status-danger",
-      }),
-      ui.text(op.text, {
-        size: 11,
-        color: op.ok ? "text-weak" : "status-danger",
-        truncate: true,
-        grow: 1,
-        help: op.text,
-        selectable: true,
-      }),
-    ]);
+    const tint = op.ok ? PALETTE.green : PALETTE.red;
+    return ui.row(
+      { gap: 6, align: "center", fill: "surface-2", border: PALETTE.border, radius: 8, px: 8, py: 6 },
+      [
+        ui.col({ w: 3, h: 12, fill: tint, radius: 2 }),
+        ui.icon(op.ok ? "check" : "close", { size: 12, color: tint }),
+        ui.text(op.text, {
+          size: 11,
+          color: op.ok ? "text-weak" : "status-danger",
+          truncate: true,
+          grow: 1,
+          help: op.text,
+          selectable: true,
+        }),
+      ],
+    );
   }
 
   // The inline diff under the list: colored unified-diff text, the old
@@ -1561,7 +1597,7 @@ module.exports = plugin.defineWindow((ctx) => {
       body = ui.text(state.diffError, { size: 11, color: "status-danger", wrap: true });
     } else {
       body = ui.col(
-        { gap: 0, scrollY: true, scrollX: true, maxH: 300, border: PALETTE.border, radius: 8, pad: 6 },
+        { gap: 0, scrollY: true, scrollX: true, maxH: 320, border: PALETTE.border, radius: 8, pad: 6 },
         diffLines(),
       );
     }
@@ -1579,6 +1615,7 @@ module.exports = plugin.defineWindow((ctx) => {
           grow: 1,
           help: state.diffPath,
         }),
+        file ? chip(`${file.index || " "}${file.worktree || " "}`, fileColor(file), { mono: true, size: 11 }) : null,
         differsFromHead
           ? ui.button({
               text: armed ? "Confirm discard?" : "Discard",
@@ -1630,7 +1667,7 @@ module.exports = plugin.defineWindow((ctx) => {
       let color = "text-weak";
       if (line.startsWith("+")) color = "status-success";
       else if (line.startsWith("-")) color = "status-danger";
-      else if (line.startsWith("@@")) color = "text-weaker";
+      else if (line.startsWith("@@")) color = PALETTE.accent;
       else if (
         line.startsWith("diff ") ||
         line.startsWith("index ") ||
@@ -1662,14 +1699,17 @@ module.exports = plugin.defineWindow((ctx) => {
         // Clicking the commit opens its file detail (the old window's
         // per-commit show); the undo/apply buttons sit outside that hit area.
         ui.col(
-          { gap: 1, grow: 1, hover: "surface-hover", onPress: () => void openShow(c.hash) },
+          { gap: 2, grow: 1, hover: "surface-hover", onPress: () => void openShow(c.hash) },
           [
             ui.text(c.subject, { size: 12, truncate: true, grow: 1, help: c.subject }),
-            ui.text([c.hash.slice(0, 7), c.author, c.when].filter(Boolean).join(" · "), {
-              size: 10,
-              color: "text-weaker",
-              truncate: true,
-            }),
+            ui.row({ gap: 6, align: "center" }, [
+              chip(c.hash.slice(0, 7), PALETTE.accent, { mono: true, size: 10 }),
+              ui.text([c.author, c.when].filter(Boolean).join(" · "), {
+                size: 10,
+                color: "text-weaker",
+                truncate: true,
+              }),
+            ]),
           ],
         ),
         ui.iconButton({
@@ -1921,9 +1961,16 @@ module.exports = plugin.defineWindow((ctx) => {
         ]),
       );
     }
-    return card("finder", "Search subfolders…", head, body, (open) => {
-      if (open) openFinderCard();
-    });
+    return card(
+      "finder",
+      "Search subfolders…",
+      head,
+      body,
+      (open) => {
+        if (open) openFinderCard();
+      },
+      PALETTE.label,
+    );
   }
 
   function build() {
@@ -1945,7 +1992,12 @@ module.exports = plugin.defineWindow((ctx) => {
       // bulk staging, file list + diff, commit at the bottom), Branch,
       // History — every card open by default, chevron-collapsible.
       children.push(
-        card("sync", "Sync", null, [syncRow(st, busy), st.remotes.length ? null : remoteRow(busy)]),
+        card(
+          "sync",
+          "Sync",
+          st.upstream ? [chip(st.upstream, "text-weak", { mono: true, size: 10 })] : null,
+          [syncRow(st, busy), st.remotes.length ? null : remoteRow(busy)],
+        ),
       );
       children.push(
         card("changes", changesLabel(st), null, [
@@ -1973,12 +2025,15 @@ module.exports = plugin.defineWindow((ctx) => {
             }),
           ],
           [historySection(busy)],
+          null,
+          PALETTE.warn,
         ),
       );
     }
     children.push(finderCard(busy));
     if (state.lastOp) children.push(opRow());
-    children.push(ui.text(CREDIT, { size: 10, color: PALETTE.label }));
+    children.push(ui.divider());
+    children.push(ui.row({ justify: "center" }, [ui.text(CREDIT, { size: 10, color: PALETTE.label })]));
     phase("built");
     return ui.col({ pad: 10, gap: 10, scrollY: true, grow: 1 }, children);
   }
