@@ -1028,25 +1028,31 @@ module.exports = plugin.defineWindow((ctx) => {
 
   // The one-line known-issue strip at the very top of the panel. Tone is a
   // friendly heads-up, not an alarm (Serge, 2026-12-24): we know about the
-  // bug, the OpenCode team is on it, a fix is coming. The full story - the
-  // 250ms slice budget, Reload to recover, the upstream issue - lives in the
-  // tooltip and the README, off the work surface.
+  // bug, the OpenCode team is on it, a fix is coming - but it must READ as a
+  // notice, so the row carries the warn hue and an amber border on a surface
+  // plate (his second pass: "warning color again, even a border"). The full
+  // story - the 250ms slice budget, Reload to recover, the upstream issue -
+  // lives in the tooltips and the README, off the work surface.
   function crashNote() {
-    return ui.row({ gap: 6, align: "center" }, [
-      ui.text("ℹ", { size: 10, color: PALETTE.label }),
-      ui.text("We know there's a bug and a fix is coming soon", {
-        size: 10,
-        color: "text-weak",
-        truncate: true,
-        grow: 1,
-        help: "A host bug (SliceExceeded) can stop this panel during a session switch or a big-repo refresh - Reload the tab to recover. An issue is filed with the OpenCode team: https://github.com/anomalyco/rune/issues/11944",
-      }),
-      ui.text("OpenCode is on it", {
-        size: 10,
-        color: "text-weaker",
-        help: "https://github.com/anomalyco/rune/issues/11944",
-      }),
-    ]);
+    return ui.row(
+      { gap: 6, align: "center", fill: "surface-2", border: PALETTE.warn, radius: 6, px: 8, py: 4 },
+      [
+        ui.text("ℹ", { size: 10, color: PALETTE.warn }),
+        ui.text("We know there's a bug and a fix is coming soon", {
+          size: 10,
+          color: "text-weak",
+          truncate: true,
+          grow: 1,
+          help: "A host bug (SliceExceeded) can stop this panel during a session switch or a big-repo refresh - Reload the tab to recover. An issue is filed with the OpenCode team: https://github.com/anomalyco/rune/issues/11944",
+        }),
+        ui.text("OpenCode is on it", {
+          size: 10,
+          weight: "semibold",
+          color: PALETTE.warn,
+          help: "https://github.com/anomalyco/rune/issues/11944",
+        }),
+      ],
+    );
   }
 
   function header(st, busy) {
