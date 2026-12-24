@@ -1040,7 +1040,7 @@ module.exports = plugin.defineWindow((ctx) => {
         ui.text("ℹ", { size: 10, color: PALETTE.warn }),
         ui.text("We know there's a bug and a fix is coming soon", {
           size: 10,
-          color: "text-weak",
+          color: "#c9d1d9",
           truncate: true,
           grow: 1,
           help: "A host bug (SliceExceeded) can stop this panel during a session switch or a big-repo refresh - Reload the tab to recover. An issue is filed with the OpenCode team: https://github.com/anomalyco/rune/issues/11944",
@@ -1524,32 +1524,17 @@ module.exports = plugin.defineWindow((ctx) => {
       },
       [
         ui.col({ h: 1, fill: "#3fb950", radius: 6 }),
-        ui.row(
-          {
-            fill: pushing ? "#238636" : "#2ea043",
-            radius: 6,
-            px: 10,
-            py: 4,
-            align: "center",
-            gap: 6,
-          },
-          [
-            ui.text(pushing ? "Pushing…" : "Push", {
-              size: 12,
-              weight: "semibold",
-              color: "#ffffff",
-            }),
-            ahead > 0 && !pushing
-              ? chip(String(ahead), "#ffffff", {
-                  fill: "#1a7f37",
-                  border: "#1a7f37",
-                  mono: true,
-                  tabular: true,
-                  size: 10,
-                })
-              : null,
-          ],
-        ),
+        // The body is a col, not a row: the host kit renders literal hex
+        // fills on col surfaces (the card spines prove it) but a row with a
+        // hex fill came back unfilled on the live host, which left the lit
+        // key looking neutral. Count rides inline as "Push (N)".
+        ui.col({ fill: pushing ? "#238636" : "#2ea043", radius: 6, px: 10, py: 4 }, [
+          ui.text(pushing ? "Pushing…" : `Push (${ahead})`, {
+            size: 12,
+            weight: "semibold",
+            color: "#ffffff",
+          }),
+        ]),
         ui.col({ h: 2, fill: "#1a7f37", radius: 6 }),
       ],
     );
