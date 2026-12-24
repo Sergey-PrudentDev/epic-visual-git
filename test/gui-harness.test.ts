@@ -194,7 +194,7 @@ const finderOut = renderPanel(
     onPick: () => {},
   },
 );
-assert.match(finderOut.text, /Search subfolders/, "the subfolder search card renders its title");
+assert.match(finderOut.text, /Subfolders/, "the subfolder search card renders its title (renamed from 'Search subfolders…' 2026-12-24)");
 assert.match(finderOut.text, /Looks for \.git folders|Searching…|None found/, "the card shows its idle, searching or result state");
 
 // (b2b) the branch combobox renders with accessor-shaped props: passing an

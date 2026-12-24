@@ -490,7 +490,7 @@ export function RepoFinder(props: {
     <div class="ggc-card" classList={{ "ggc-card--off": !!collapsedCards()["finder"] }}>
       <button class="ggc-cardhead" aria-expanded={!collapsedCards()["finder"]} title="Collapse or expand the search card" onClick={() => toggleCard("finder")}>
         <span class="ggc-chev">{collapsedCards()["finder"] ? "▸" : "▾"}</span>
-        <span class="ggc-label">Search subfolders…</span>
+        <span class="ggc-label">Subfolders</span>
       </button>
       <div class="ggc-crumbs" style={{ "margin-top": "-4px" }}>
         <button

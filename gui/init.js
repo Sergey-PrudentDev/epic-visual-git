@@ -1250,7 +1250,7 @@ module.exports = plugin.defineWindow((ctx) => {
     return card("branch", "Branch", null, [
       branchSubLabel("Switch", null),
       ui.row({ gap: 6, align: "center" }, [
-        comboTrigger("switch", "Choose a branch.", state.switchSel),
+        comboTrigger("switch", "Choose a branch", state.switchSel),
         ui.button({
           text: "Switch",
           size: "small",
@@ -1292,7 +1292,7 @@ module.exports = plugin.defineWindow((ctx) => {
       ui.divider(),
       branchSubLabel("Merge", `into "${target}"`),
       ui.row({ gap: 6, align: "center" }, [
-        comboTrigger("merge", "Choose a branch to merge.", state.mergeTarget),
+        comboTrigger("merge", "Choose a branch to merge", state.mergeTarget),
         ui.button({
           text: "Merge",
           size: "small",
@@ -1380,55 +1380,119 @@ module.exports = plugin.defineWindow((ctx) => {
     ]);
   }
 
+  // Two zones, the old window's placement: pull-side controls on the left,
+  // the push-side action rail on the right (grow:1 on the left group parks
+  // the rail at the edge). The Push key lights up 3D-green the moment the
+  // branch carries commits, count and all - the old window's right-rail
+  // Push with its badge, upgraded (Serge, 2026-12-24).
   function syncRow(st, busy) {
     return ui.row({ gap: 6, align: "center", wrap: true }, [
-      ui.button({
-        text: "Fetch",
-        size: "small",
-        variant: "outline",
-        disabled: busy,
-        loading: state.busy === "fetch",
-        onPress: () => void run("fetch", {}, null),
-      }),
-      ui.button({
-        text: "Pull",
-        size: "small",
-        variant: "outline",
-        disabled: busy,
-        loading: state.busy === "pull",
-        onPress: () => void run("pull", { strategy: state.pullStrategy }, null),
-      }),
-      ui.select({
-        value: state.pullStrategy,
-        options: [
-          { value: "ff", label: "Fast-forward" },
-          { value: "rebase", label: "Rebase" },
-          { value: "merge", label: "Merge" },
-        ],
-        disabled: busy,
-        onChange: (event) => mutate(() => { state.pullStrategy = event.value || "ff"; }),
-      }),
-      ui.button({
+      ui.row({ gap: 6, align: "center", wrap: true, grow: 1 }, [
+        ui.button({
+          text: "Fetch",
+          size: "small",
+          variant: "outline",
+          disabled: busy,
+          loading: state.busy === "fetch",
+          onPress: () => void run("fetch", {}, null),
+        }),
+        ui.button({
+          text: "Pull",
+          size: "small",
+          variant: "outline",
+          disabled: busy,
+          loading: state.busy === "pull",
+          onPress: () => void run("pull", { strategy: state.pullStrategy }, null),
+        }),
+        ui.select({
+          value: state.pullStrategy,
+          options: [
+            { value: "ff", label: "Fast-forward" },
+            { value: "rebase", label: "Rebase" },
+            { value: "merge", label: "Merge" },
+          ],
+          disabled: busy,
+          onChange: (event) => mutate(() => { state.pullStrategy = event.value || "ff"; }),
+        }),
+      ]),
+      ui.row({ gap: 6, align: "center", wrap: true }, [
+        pushKey(st, busy),
+        ui.button({
+          text: "Pull Request",
+          icon: "github",
+          size: "small",
+          variant: "outline",
+          disabled: busy || !st.remotes.length,
+          loading: state.busy === "prLink",
+          help: st.remotes.length
+            ? "Open your host's pull-request page for this branch"
+            : "Add a remote first",
+          onPress: () => void doPrLink(),
+        }),
+      ]),
+    ]);
+  }
+
+  // The host button kit has no green variant, so the lit state composes from
+  // the same primitives as the chips: a light top bevel, a green body and a
+  // dark bottom edge stack into a physical key that reads "go" at a glance.
+  // The ahead count rides inside as a dark pill while the key is lit (the
+  // old window's Push badge); pushing swaps the label, the lit body stays.
+  function pushKey(st, busy) {
+    const ahead = st.ahead > 0 ? st.ahead : 0;
+    const pushing = state.busy === "push";
+    const lit = ahead > 0 || pushing;
+    if (!lit || (busy !== "" && !pushing)) {
+      return ui.button({
         text: "Push",
         size: "small",
         variant: "outline",
         disabled: busy,
-        loading: state.busy === "push",
+        help:
+          ahead > 0
+            ? `Push ${ahead} commit${ahead === 1 ? "" : "s"} to the upstream`
+            : "Nothing to push - the branch is level with its upstream",
         onPress: () => void run("push", { setUpstream: !st.upstream }, null),
-      }),
-      ui.button({
-        text: "Pull Request",
-        icon: "github",
-        size: "small",
-        variant: "outline",
-        disabled: busy || !st.remotes.length,
-        loading: state.busy === "prLink",
-        help: st.remotes.length
-          ? "Open your host's pull-request page for this branch"
-          : "Add a remote first",
-        onPress: () => void doPrLink(),
-      }),
-    ]);
+      });
+    }
+    return ui.col(
+      {
+        hover: "surface-hover",
+        onPress: () => {
+          if (!busy) void run("push", { setUpstream: !st.upstream }, null);
+        },
+      },
+      [
+        ui.col({ h: 1, fill: "#3fb950", radius: 6 }),
+        ui.row(
+          {
+            fill: pushing ? "#238636" : "#2ea043",
+            radius: 6,
+            px: 10,
+            py: 4,
+            align: "center",
+            gap: 6,
+          },
+          [
+            ui.text(pushing ? "Pushing…" : "Push", {
+              size: 12,
+              weight: "semibold",
+              color: "#ffffff",
+            }),
+            ahead > 0 && !pushing
+              ? chip(String(ahead), "#ffffff", {
+                  fill: "#1a7f37",
+                  border: "#1a7f37",
+                  mono: true,
+                  tabular: true,
+                  size: 10,
+                })
+              : null,
+          ],
+        ),
+        ui.col({ h: 2, fill: "#1a7f37", radius: 6 }),
+      ],
+    );
   }
 
   // The old window's Changes card carried its counts inside the uppercase
@@ -2033,7 +2097,7 @@ module.exports = plugin.defineWindow((ctx) => {
     }
     return card(
       "finder",
-      "Search subfolders…",
+      "Subfolders",
       head,
       body,
       (open) => {
