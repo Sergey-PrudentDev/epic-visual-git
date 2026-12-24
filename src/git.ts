@@ -57,8 +57,16 @@ function isUnmerged(file: { index: string; worktree: string }): boolean {
  * 250ms switch-frame budget. Counts and `merging` always cover EVERY file;
  * only the list itself is sliced, and `filesTotal`/`filesTruncated` tell
  * the truth about the slice.
+ *
+ * 2026-12-24: lowered 2000 -> 400. A WPR capture of the SliceExceeded kill
+ * (anomalyco/rune#11944) showed the GUI's rebind of a capped-but-still-large
+ * status list burning ~280ms of VM thread CPU in a single poll entry on a big
+ * repo - the rebind burn scales with the sliced list, so 400 entries cut it
+ * several-fold, well under the slice, while still leaving multiples of the
+ * rows the GUI can display. The host-side bug remains the real cure; this
+ * keeps our payload on the right side of its budget.
  */
-export const STATUS_FILE_CAP = 2000
+export const STATUS_FILE_CAP = 400
 
 export async function readStatus(cwd: string, signal?: AbortSignal): Promise<StatusOut> {
   const run = await git(cwd, ["status", "--porcelain=v1", "--branch", "--untracked-files=normal"], signal)
