@@ -1026,6 +1026,31 @@ module.exports = plugin.defineWindow((ctx) => {
     return i >= 0 ? t.slice(i + 1) : t;
   }
 
+  // The one-line known-issue strip at the very top of the panel: the host's
+  // psychoscript VM budget can kill this window half (~250ms slice,
+  // "SliceExceeded") on a session switch or a big-repo refresh - a host bug,
+  // tracked upstream. One small line, warn hue, no plate: the note informs
+  // without competing with the work surface beneath it.
+  function crashNote() {
+    return ui.row({ gap: 6, align: "center" }, [
+      ui.text("⚠", { size: 10, color: PALETTE.warn }),
+      ui.text("Known host bug - this panel can stop on a session switch", {
+        size: 10,
+        color: "text-weak",
+        truncate: true,
+        grow: 1,
+        help: "The host's 250ms VM-slice budget can kill this panel (SliceExceeded) during a session switch or a big-repo refresh; Reload the tab to recover. Tracked upstream: https://github.com/anomalyco/rune/issues/11944",
+      }),
+      ui.text("rune#11944", {
+        size: 10,
+        mono: true,
+        color: PALETTE.warn,
+        selectable: true,
+        help: "https://github.com/anomalyco/rune/issues/11944",
+      }),
+    ]);
+  }
+
   function header(st, busy) {
     const tags = [];
     if (st && st.isRepo) {
@@ -2149,7 +2174,7 @@ module.exports = plugin.defineWindow((ctx) => {
     phase("build");
     const st = state.status;
     const busy = state.busy !== "";
-    const children = [header(st, busy)];
+    const children = [crashNote(), header(st, busy)];
     if (st && st.isRepo && state.root && !samePath(state.root, state.directory)) {
       children.push(rootOverrideRow());
     }

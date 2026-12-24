@@ -230,6 +230,14 @@ palette, or the side-panel **+** menu).
 - Everything runs through a versioned **RPC contract** (`git-control`) — the git commands execute in the
   OpenCode **server** at the project location, so the panel also works when the TUI connects to a remote server.
 
+## Known issue (host-side)
+
+On OpenCode Desktop 2.6.x a host bug in the plugin VM's ~250 ms slice budget can kill this panel's
+window half during a session switch or a large-repo refresh (the "SliceExceeded" banner). This is a
+bug in the host, not in this plugin: the panel stops and recovers on a tab Reload. The capture,
+localization and upstream discussion live at
+[anomalyco/rune#11944](https://github.com/anomalyco/rune/issues/11944).
+
 ## Safety
 
 The plugin never uses `--force-push`, never rewrites history, and never pushes to a branch other than the
